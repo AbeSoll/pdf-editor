@@ -73,9 +73,13 @@ export interface WriteOptions {
   id?: Obj;
   /** Objects that must not end up in the file: references to them then mean "nothing". */
   skip?: Set<number>;
+  /** All pages of the file. Others that something still points at were deleted before, and stay out. */
+  pages?: Set<number>;
   /** Small, quick files for drawing: no packing of objects. */
   plain?: boolean;
 }
+
+const PAGE = Name.of('Page');
 
 /** Writes a complete file with everything that can be reached from the root. */
 export function writePdf(r: Resolver, root: Ref, opt: WriteOptions = {}): Uint8Array {
@@ -86,7 +90,7 @@ export function writePdf(r: Resolver, root: Ref, opt: WriteOptions = {}): Uint8A
     const ref = stack.pop()!;
     if (found.has(ref.num) || opt.skip?.has(ref.num)) continue;
     const obj = r.get(ref.num);
-    if (obj === null) continue;
+    if (obj === null || (opt.pages && obj instanceof Dict && obj.get('Type') === PAGE && !opt.pages.has(ref.num))) continue;
     found.set(ref.num, { gen: 0, obj });
     eachRef(obj, (x) => { if (!found.has(x.num)) stack.push(x); });
   }

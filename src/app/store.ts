@@ -11,7 +11,7 @@ import { ask, later, Skipped } from './engine.ts';
 import { pickFiles, readPicture, saveFile } from './files.ts';
 
 export type Tool = 'edit' | 'text' | 'draw' | 'highlight' | 'shape' | 'erase';
-export type Dialog = null | 'sign' | 'password' | 'unlock' | 'help' | 'save' | 'replace-file' | 'add-pages';
+export type Dialog = null | 'sign' | 'password' | 'password-add' | 'unlock' | 'help' | 'legal' | 'replace-file';
 export interface Toast { id: number; text: string; bad?: boolean; action?: { label: string; run: () => void } }
 export interface Picked { page: number; ids: string[] }
 interface State {
@@ -36,6 +36,8 @@ interface State {
   finding: boolean;
   things: Record<number, ThingView[]>;
   picked: Picked | null;
+  /** Pages picked in the list of pages. */
+  pagesPicked: number[];
   text: TextUi | null;
   fonts: string[];
   /** Look of new text, and of pens and shapes. */
@@ -49,7 +51,7 @@ interface State {
 
 export const useApp = create<State>(() => ({
   doc: null, name: '', original: '', practice: false, readOnly: false, warnings: [], busy: null, dialog: null, toasts: [], tool: 'edit', zoom: 1.3, fit: 'width', current: 0, panel: false, finding: false,
-  things: {}, picked: null, text: null, fonts: [],
+  things: {}, picked: null, pagesPicked: [], text: null, fonts: [],
   look: { family: 'sans', size: 14, color: 0 }, pen: { color: 0x1746a2, width: 2 }, marker: 0xffe45c, shape: { kind: 'rect', color: 0xc8322b, width: 2, fill: null }, signature: null,
 }));
 export const get = useApp.getState, set = useApp.setState;
@@ -115,7 +117,7 @@ export async function openBytes(name: string, bytes: Uint8Array, password = '', 
   }
   waitingFile = null;
   set({
-    doc: answer.info, name, original: name, practice, readOnly: answer.readOnly, warnings: answer.warnings, dialog: null, tool: 'edit', things: {}, picked: null, text: null, current: 0, fit: 'width', finding: false, fonts: [],
+    doc: answer.info, name, original: name, practice, readOnly: answer.readOnly, warnings: answer.warnings, dialog: null, tool: 'edit', things: {}, picked: null, pagesPicked: [], text: null, current: 0, fit: 'width', finding: false, fonts: [],
     panel: answer.info.pages.length > 1 && window.innerWidth >= 1000,
   });
   if (answer.warnings.includes('repaired')) say('This file had some damage. It was repaired while opening.');
@@ -176,23 +178,29 @@ async function took(r: DocInfo | { info: DocInfo; picked: string[] }, page: numb
   }
 }
 
-export async function setTool(tool: Tool): Promise<void> { await endText(); set({ tool, picked: null }); }
+export async function setTool(tool: Tool): Promise<void> { await endText(); set({ tool, picked: null, pagesPicked: [] }); }
 
 export async function undo(): Promise<void> {
   const t = get().text;
   if (t && (t.canUndo || t.changed)) { type({ do: 'undo' }); return; }
   await endText();
-  if (get().doc?.undo) await run('Undo', async () => took(await ask('undo'), null));
+  if (get().doc?.undo) await run('Undo', async () => { await took(await ask('undo'), null); goToChange(); });
 }
 export async function redo(): Promise<void> {
   const t = get().text;
   if (t) { if (t.canRedo) type({ do: 'redo' }); return; }
-  if (get().doc?.redo) await run('Redo', async () => took(await ask('redo'), null));
+  if (get().doc?.redo) await run('Redo', async () => { await took(await ask('redo'), null); goToChange(); });
+}
+/** After undo and redo: shows the page where something happened, unless it is on the screen already. */
+function goToChange(): void {
+  const { doc, pagesPicked } = get(), at = doc?.at;
+  if (doc && pagesPicked.length) set({ pagesPicked: pagesPicked.filter((id) => doc.pages.some((p) => p.id === id)) });
+  if (at != null && doc?.pages.some((p) => p.id === at) && !view.visible?.(at)) view.show?.(at);
 }
 
 const change = (what: string, page: number, work: () => Promise<DocInfo | { info: DocInfo; picked: string[] }>): Promise<unknown> => run(what, async () => took(await work(), page));
 
-export async function pick(page: number, ids: string[]): Promise<void> { await endText(); set({ picked: ids.length ? { page, ids } : null }); }
+export async function pick(page: number, ids: string[]): Promise<void> { await endText(); set({ picked: ids.length ? { page, ids } : null, pagesPicked: [] }); }
 export async function removePicked(): Promise<void> { const p = get().picked; if (p) await change('Deleting', p.page, () => ask('deleteThings', p.page, p.ids)); }
 export async function movePicked(t: Mat): Promise<void> { const p = get().picked; if (p) await change('Moving', p.page, () => ask('moveThings', p.page, p.ids, t)); }
 export async function arrangePicked(to: 'front' | 'back'): Promise<void> { const p = get().picked; if (p) await change('Arranging', p.page, () => ask('arrange', p.page, p.ids, to)); }
@@ -207,6 +215,78 @@ export async function pasteThings(): Promise<void> {
   if (clip && page) { set({ tool: 'edit' }); await change('Pasting', page.id, () => ask('pasteThings', page.id)); }
 }
 export async function duplicatePicked(): Promise<void> { await copyPicked(); await pasteThings(); }
+
+// ---- Whole pages ------------------------------------------------------------------------------------
+
+export function pickPages(ids: number[]): void { void endText(); set({ pagesPicked: ids, picked: null }); }
+const many = (n: number, what = 'page'): string => (n === 1 ? `1 ${what}` : `${n} ${what}s`);
+async function pageStep(what: string, work: () => Promise<DocInfo | { info: DocInfo; pages: number[] }>): Promise<number[] | null> {
+  await endText();
+  return run(what, async () => {
+    const r = await work(), info = 'info' in r ? r.info : r, fresh = 'info' in r ? r.pages : [];
+    set((s) => ({ doc: info, picked: null, pagesPicked: fresh.length ? fresh : s.pagesPicked.filter((id) => info.pages.some((p) => p.id === id)) }));
+    if (fresh.length) setTimeout(() => view.show?.(fresh[0]), 0);
+    return fresh;
+  });
+}
+export async function movePagesTo(ids: number[], before: number | null): Promise<void> { await pageStep('Moving', () => ask('movePages', ids, before)); }
+/** One place up or down. */
+export async function shiftPages(ids: number[], by: -1 | 1): Promise<void> {
+  const all = get().doc!.pages, at = all.map((p, i) => (ids.includes(p.id) ? i : -1)).filter((i) => i >= 0), before = by < 0 ? all[at[0] - 1] : all[at[at.length - 1] + 2];
+  if ((by < 0 && at[0] === 0) || (by > 0 && at[at.length - 1] === all.length - 1)) return;
+  await movePagesTo(ids, before?.id ?? null);
+  if (ids[0] !== undefined) view.show?.(ids[0]);
+}
+export async function turnPages(ids: number[], by: 90 | -90): Promise<void> { await pageStep('Turning', () => ask('turnPages', ids, by)); }
+export async function copyPages(ids: number[]): Promise<void> { await pageStep('Copying', () => ask('copyPages', ids)); }
+export async function deletePages(ids: number[]): Promise<void> {
+  if (ids.length >= get().doc!.pages.length) { say('A PDF needs at least one page.'); return; }
+  if (await pageStep('Deleting', () => ask('deletePages', ids))) say(`${many(ids.length)} deleted.`, { action: { label: 'Undo', run: () => void undo() } });
+}
+export async function addBlankPage(): Promise<void> { await pageStep('Adding', () => ask('addBlank', newPlace())); }
+/** New pages go behind the picked ones, or behind the page on the screen. */
+const newPlace = (): number | null => { const s = get(), all = s.doc!.pages; return all.filter((p) => s.pagesPicked.includes(p.id)).at(-1)?.id ?? all[s.current]?.id ?? null; };
+
+let toAdd: { files: File[]; after: number | null } | null = null;
+/** Adds PDFs and pictures as pages, in the order they were picked. */
+export async function addPages(files: File[], after: number | null = newPlace(), password = ''): Promise<boolean> {
+  const all: number[] = [];
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    if (/^image\//.test(f.type)) {
+      const p = await readPicture(f), r = p && (await pageStep('Adding', () => ask('addPicturePage', p.data, after)));
+      if (!p) say(`“${f.name}” could not be read. Try a JPG or PNG file.`, { bad: true });
+      if (r?.length) { all.push(...r); after = r[0]; }
+      continue;
+    }
+    if (!/\.pdf$/i.test(f.name) && f.type !== 'application/pdf') { say(`“${f.name}” is not a PDF or a picture.`, { bad: true }); continue; }
+    const bytes = new Uint8Array(await f.arrayBuffer());
+    let reason = '';
+    const r = await pageStep('Adding pages', async () => { const a = await ask('addPdf', bytes, password, after); if (!a.ok) { reason = a.reason; return get().doc!; } return a; });
+    if (reason === 'password') { toAdd = { files: files.slice(i), after }; waitingFile = { name: f.name, bytes }; set({ dialog: 'password-add' }); return false; }
+    if (reason) say(reason === 'locked' ? `The maker of “${f.name}” does not allow taking pages out of it.` : `“${f.name}” could not be read.`, { bad: true });
+    if (r?.length) { all.push(...r); after = r[r.length - 1]; }
+    password = '';
+  }
+  if (all.length) { set({ pagesPicked: all }); say(`${many(all.length)} added.`, { action: { label: 'Undo', run: () => void undo() } }); void later(2, undefined, 'fonts').then((fonts) => set({ fonts }), () => undefined); }
+  return true;
+}
+export async function addPassword(password: string): Promise<boolean> {
+  const t = toAdd;
+  if (!t) return false;
+  const ok = await addPages(t.files, t.after, password);
+  if (ok) set({ dialog: null });
+  return ok;
+}
+/** Some pages as a file of their own. The open file stays as it is. */
+export async function savePages(ids: number[]): Promise<void> {
+  await endText();
+  const bytes = await run('Saving', () => ask('extract', ids)), s = get(), all = s.doc!.pages, base = s.name.replace(/\.pdf$/i, '') || 'document';
+  if (!bytes) return;
+  const nums = all.map((p, i) => (ids.includes(p.id) ? i + 1 : 0)).filter(Boolean), name = `${base} (${nums.length === 1 ? `page ${nums[0]}` : `pages ${nums.length <= 4 ? nums.join(', ') : `${nums[0]} to ${nums[nums.length - 1]}`}`}).pdf`;
+  const r = await saveFile(name, bytes);
+  if (r === 'saved') say(`Saved as “${name}”. Look in your downloads folder.`); else if (r !== 'cancelled') say(r.problem, { bad: true });
+}
 
 // ---- New things ---------------------------------------------------------------------------------
 
@@ -239,7 +319,7 @@ export async function replacePicture(f: Blob): Promise<void> {
   await change('Replacing', p.page, () => ask('replaceImage', p.page, p.ids[0], pic.data));
 }
 /** Middle of the visible part of a page, in points. Set by the desk. */
-export const view: { middle: ((p: PageInfo) => [number, number]) | null; show: ((page: number, y?: number) => void) | null } = { middle: null, show: null };
+export const view: { middle: ((p: PageInfo) => [number, number]) | null; show: ((page: number, y?: number) => void) | null; visible: ((page: number) => boolean) | null } = { middle: null, show: null, visible: null };
 const middle = (p: PageInfo): [number, number] => view.middle?.(p) ?? [p.width / 2, p.height / 2];
 
 // ---- Typing ----------------------------------------------------------------------------------------
@@ -277,12 +357,12 @@ const notAvailable = (m: string[]): string => {
 export async function startText(page: number, thing: string, x: number, y: number, unit: 'letter' | 'word' | 'paragraph' = 'letter'): Promise<void> {
   await endText();
   const ui = await run('Opening the text', () => ask('textOpen', page, thing, x, y, unit));
-  if (ui) set({ text: ui, picked: null }); else if (get().doc) set({ picked: { page, ids: [thing] } });
+  if (ui) set({ text: ui, picked: null, pagesPicked: [] }); else if (get().doc) set({ picked: { page, ids: [thing] } });
 }
 export async function startNewText(page: number, x: number, y: number): Promise<void> {
   await endText();
   const ui = await run('New text', () => ask('textNew', page, x, y, get().look));
-  if (ui) set({ text: ui, picked: null, tool: 'edit' });
+  if (ui) set({ text: ui, picked: null, pagesPicked: [], tool: 'edit' });
 }
 /** Text from the clipboard becomes new text in the middle of the page. */
 export async function pasteText(text: string): Promise<void> {

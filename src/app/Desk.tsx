@@ -108,7 +108,8 @@ export function Desk() {
       const at = y === undefined ? s.y - GAP / 2 : s.y + y * z;
       if (y === undefined || at < el.scrollTop + 60 || at > el.scrollTop + el.clientHeight - 90) el.scrollTo({ top: y === undefined ? at : at - el.clientHeight / 3, behavior: Math.abs(at - el.scrollTop) < 4000 && !matchMedia('(prefers-reduced-motion: reduce)').matches ? 'smooth' : 'auto' });
     };
-    return () => { view.middle = view.show = null; };
+    view.visible = (page) => { const el = box.current!, s = now.current.list.find((t) => t.page.id === page); return !!s && s.y < el.scrollTop + el.clientHeight - 80 && s.y + s.h > el.scrollTop + 80; };
+    return () => { view.middle = view.show = view.visible = null; };
   }, []);
 
   const [drop, setDrop] = useState(false);

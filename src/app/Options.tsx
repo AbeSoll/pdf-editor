@@ -1,23 +1,24 @@
 // The bar under the title: it always shows what can be done with what is selected.
-import { AlignCenter, AlignJustify, AlignLeft, AlignRight, Bold, BringToFront, Check, Copy, ImageUp, Italic, Pencil, RotateCw, SendToBack, Strikethrough, Trash2, Underline } from 'lucide-react';
+import { AlignCenter, AlignJustify, AlignLeft, AlignRight, ArrowDown, ArrowUp, Bold, BringToFront, Check, Copy, FileDown, ImageUp, Italic, Pencil, RotateCcw, RotateCw, SendToBack, Strikethrough, Trash2, Underline } from 'lucide-react';
 import type { Align } from '../engine/text/model.ts';
 import type { FamilyId } from '../engine/fonts/library.ts';
 import type { ShapeKind } from '../engine/content/add.ts';
 import { pickFiles } from './files.ts';
 import { boxOfCorners } from './hit.ts';
 import { keys } from './Keys.tsx';
-import { arrangePicked, duplicatePicked, endText, get, movePicked, pickedThings, recolorPicked, removePicked, replacePicture, set, startText, styleText, type, useApp } from './store.ts';
+import { arrangePicked, copyPages, deletePages, duplicatePicked, endText, get, movePicked, pickedThings, recolorPicked, removePicked, replacePicture, savePages, set, shiftPages, startText, styleText, turnPages, type, useApp } from './store.ts';
 import { ColorPick, MARKERS, Pick, Stepper, Tool } from './ui.tsx';
 
 const OURS: [string, string][] = [['sans', 'Arial'], ['serif', 'Times New Roman'], ['humanist', 'Calibri'], ['book', 'Cambria'], ['mono', 'Courier New'], ['hand', 'Handwriting'], ['script', 'Elegant script'], ['pen', 'Pen']];
 const SHAPES: [ShapeKind, string][] = [['rect', 'Box'], ['ellipse', 'Circle'], ['line', 'Line'], ['arrow', 'Arrow'], ['tick', 'Tick mark'], ['cross', 'Cross mark'], ['dot', 'Dot']];
 
 export function Options() {
-  const tool = useApp((s) => s.tool), text = useApp((s) => s.text), picked = useApp((s) => s.picked), readOnly = useApp((s) => s.readOnly);
+  const tool = useApp((s) => s.tool), text = useApp((s) => s.text), picked = useApp((s) => s.picked), readOnly = useApp((s) => s.readOnly), pages = useApp((s) => s.panel && s.pagesPicked.length > 0);
   useApp((s) => s.things);
   if (readOnly) return <div className="options"><p className="hint">You can look at this file, but it is locked against changes.</p></div>;
   if (text) return <TextOptions />;
   if (picked) return <ThingOptions />;
+  if (pages) return <PageOptions />;
   if (tool === 'draw') return <PenOptions />;
   if (tool === 'highlight') return <MarkerOptions />;
   if (tool === 'shape') return <ShapeOptions />;
@@ -88,6 +89,27 @@ function ThingOptions() {
         <Tool icon={<SendToBack size={18} />} label="Send to back" onClick={() => void arrangePicked('back')} />
       </span>
       <span className="end"><Tool text icon={<Trash2 size={18} />} label="Delete" className="danger" onClick={() => void removePicked()} /></span>
+    </div>
+  );
+}
+
+/** Pages picked in the list at the side. */
+function PageOptions() {
+  const ids = useApp((s) => s.pagesPicked), all = useApp((s) => s.doc!.pages), at = all.map((p, i) => (ids.includes(p.id) ? i : -1)).filter((i) => i >= 0);
+  return (
+    <div className="options" role="toolbar" aria-label="Pages">
+      <p className="what">{ids.length > 1 ? `${ids.length} pages` : `Page ${at[0] + 1}`}</p>
+      <span className="group">
+        <Tool icon={<RotateCcw size={18} />} label="Turn left" onClick={() => void turnPages(ids, -90)} />
+        <Tool icon={<RotateCw size={18} />} label="Turn right" onClick={() => void turnPages(ids, 90)} />
+      </span>
+      <span className="group">
+        <Tool icon={<ArrowUp size={18} />} label="Move up" disabled={at[0] === 0} onClick={() => void shiftPages(ids, -1)} />
+        <Tool icon={<ArrowDown size={18} />} label="Move down" disabled={at.at(-1) === all.length - 1} onClick={() => void shiftPages(ids, 1)} />
+      </span>
+      <Tool text icon={<Copy size={18} />} label="Make a copy" onClick={() => void copyPages(ids)} />
+      <Tool text icon={<FileDown size={18} />} label="Save as a new file" onClick={() => void savePages(ids)} />
+      <span className="end"><Tool text icon={<Trash2 size={18} />} label="Delete" className="danger" disabled={ids.length >= all.length} onClick={() => void deletePages(ids)} /></span>
     </div>
   );
 }

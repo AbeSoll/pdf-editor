@@ -5,6 +5,7 @@ import { decodeStream } from './filters.ts';
 import { PdfFile } from './file.ts';
 import { isEmpty, meet, normal, type Box, type Mat } from './matrix.ts';
 import { asArray, asDict, asName, asNum, asNums, asStream, Dict, Name, PdfError, PdfString, Ref, resolve, Stream, type Obj, type Resolver } from './objects.ts';
+import { prune } from './prune.ts';
 import { writePdf } from './writer.ts';
 
 export interface PageEntry {
@@ -107,24 +108,23 @@ export class Doc implements Resolver {
 
   /** The whole document as a file. */
   save(): Uint8Array {
-    const { state, first } = this;
-    const kept = new Set(state.pages.map((p) => p.num));
-    const skip = new Set(first.pages.filter((p) => !kept.has(p.num)).map((p) => p.num));
-    const extra = new Map<number, Obj>();
-    const sameOrder = state.pages.length === first.pages.length && state.pages.every((p, i) => p.num === first.pages[i].num);
-    let root = this.catalog;
+    const { state, first } = this, pages = state.pages.map((p) => p.num), kept = new Set(pages);
+    const gone = new Set(first.pages.filter((p) => !kept.has(p.num)).map((p) => p.num));
+    for (const [n, o] of state.objects) if (o instanceof Dict && o.get('Type') === Name.of('Page') && !kept.has(n)) gone.add(n);
+    const sameOrder = pages.length === first.pages.length && pages.every((n, i) => n === first.pages[i].num);
+    const { root: left, put: extra, skip } = prune(this, this.root, this.catalog, gone, pages);
+    let root = left;
     if (!sameOrder || first.objects.size) {
       const tree = this.nextNum++;
-      extra.set(tree, Dict.of({ Type: Name.of('Pages'), Count: state.pages.length, Kids: state.pages.map((p) => new Ref(p.num)) }));
-      for (const p of state.pages) extra.set(p.num, this.page(p.num).with({ Type: Name.of('Page'), Parent: new Ref(tree) }));
-      root = root.with({ Pages: new Ref(tree) });
-      if (skip.size) root = root.with({ PageLabels: undefined });
-      extra.set(this.root.num, root);
+      extra.set(tree, Dict.of({ Type: Name.of('Pages'), Count: pages.length, Kids: pages.map((n) => new Ref(n)) }));
+      for (const n of pages) extra.set(n, this.page(n).with({ Type: Name.of('Page'), Parent: new Ref(tree) }));
+      root = root.with({ Pages: new Ref(tree), ...(sameOrder ? {} : { PageLabels: undefined }) });
     }
+    if (root !== this.catalog) extra.set(this.root.num, root);
     const r: Resolver = { get: (n) => extra.get(n) ?? this.get(n) };
     const info = this.file.trailer.get('Info');
     const version = this.file.version > '1.5' ? this.file.version : '1.5';
-    return writePdf(r, this.root, { version, info: info instanceof Ref ? info : undefined, id: this.newFileId(), skip });
+    return writePdf(r, this.root, { version, info: info instanceof Ref ? info : undefined, id: this.newFileId(), skip, pages: kept });
   }
 
   private newFileId(): Obj {

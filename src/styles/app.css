@@ -110,8 +110,16 @@ claude-share:not(:defined) { display: none; }
 .thumb { display: grid; justify-items: center; gap: 6px; width: 100%; padding: 8px 4px 6px; border: 0; border-radius: 8px; background: transparent; font-size: 14px; cursor: pointer; }
 .thumb canvas { background: #fff; box-shadow: 0 0 0 1px var(--line); }
 .thumb:hover { background: var(--wash); }
-.thumb.on { background: var(--wash); font-weight: 600; color: var(--mark); }
+.thumb.on { font-weight: 600; color: var(--mark); }
 .thumb.on canvas { box-shadow: 0 0 0 2px var(--mark); }
+.thumb.chosen { background: var(--wash); box-shadow: inset 0 0 0 2px var(--mark); }
+.pages .add { position: sticky; top: 0; z-index: 1; padding: 10px 10px 2px; background: var(--panel); }
+.pages li { position: relative; touch-action: pan-y; } .pages li.lifted { opacity: 0.4; }
+.pages li.drop::before, .pages li.drop-after::after { content: ''; position: absolute; left: 4px; right: 4px; height: 4px; border-radius: 2px; background: var(--mark); }
+.pages li.drop::before { top: -4px; } .pages li.drop-after::after { bottom: -4px; }
+.btn.full { width: 100%; }
+.menu { display: grid; gap: 2px; } .menu .btn { justify-content: flex-start; }
+.legal { max-height: 60vh; margin: 0; padding: 12px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; font: 13px/1.5 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 .work { grid-area: work; position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .strip { display: flex; align-items: center; gap: 12px; padding: 8px 12px 8px 16px; background: var(--wash); border-bottom: 1px solid var(--line); }

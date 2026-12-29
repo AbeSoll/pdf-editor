@@ -2,6 +2,8 @@
 // Once an object is stored in a document it is never changed in place: edits store a new copy.
 // That is what makes undo simple and safe.
 
+import { decodeText, encodeText } from './bytes.ts';
+
 export class Name {
   private static pool = new Map<string, Name>();
   readonly name: string;
@@ -106,3 +108,9 @@ export function asNums(r: Resolver, o: Obj | undefined, length?: number): number
   }
   return out;
 }
+/** Words in names, notes and form fields. */
+export function asText(r: Resolver, o: Obj | undefined): string {
+  const v = resolve(r, o);
+  return v instanceof PdfString ? decodeText(v.bytes) : '';
+}
+export const text = (s: string): PdfString => new PdfString(encodeText(s));

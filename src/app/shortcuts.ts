@@ -1,7 +1,7 @@
 // Keys that work everywhere, as long as nothing is being typed.
 import { useEffect } from 'react';
 import { zooming } from './Desk.tsx';
-import { canPaste, chooseFile, copyPicked, get, insertPicture, movePicked, pasteText, pasteThings, pick, redo, removePicked, save, set, undo } from './store.ts';
+import { canPaste, chooseFile, copyPicked, deletePages, get, insertPicture, movePicked, pasteText, pasteThings, pick, pickPages, redo, removePicked, save, set, shiftPages, undo } from './store.ts';
 
 const typingIn = (e: Event): boolean => { const t = e.target as HTMLElement; return !!t.closest?.('input:not([type=checkbox]):not([type=color]), textarea, select, [contenteditable]') && !t.classList.contains('keys'); };
 
@@ -21,12 +21,18 @@ export function useShortcuts(): void {
         if (k === 'z') { go(() => void (e.shiftKey ? redo() : undo())); return; }
         if (k === 'y') { go(() => void redo()); return; }
         if (s.text || s.dialog) return;
+        if (k === 'a' && s.panel && document.activeElement?.closest('.pages')) { go(() => pickPages(s.doc!.pages.map((p) => p.id))); return; }
         if (k === 'a') { const p = s.doc?.pages[s.current]; if (p) go(() => void pick(p.id, (s.things[p.rev] ?? []).filter((t) => !t.back && !t.hidden).map((t) => t.id))); return; }
         if (k === 'd' && s.picked) { go(() => void copyPicked().then(pasteThings)); return; }
         return;
       }
       if (typingIn(e) || s.text || s.dialog) return;
-      if (e.key === 'Escape') { if (s.picked) void pick(0, []); else if (s.tool !== 'edit') set({ tool: 'edit' }); return; }
+      if (e.key === 'Escape') { if (s.picked) void pick(0, []); else if (s.pagesPicked.length) set({ pagesPicked: [] }); else if (s.tool !== 'edit') set({ tool: 'edit' }); return; }
+      if (!s.picked && s.pagesPicked.length && !s.readOnly && document.activeElement?.closest('.pages')) {
+        if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); void deletePages(s.pagesPicked); }
+        if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) { e.preventDefault(); void shiftPages(s.pagesPicked, e.key === 'ArrowUp' ? -1 : 1); }
+        return;
+      }
       if (!s.picked) return;
       if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); void removePicked(); return; }
       const d = e.shiftKey ? 10 : 1, by = { ArrowLeft: [-d, 0], ArrowRight: [d, 0], ArrowUp: [0, -d], ArrowDown: [0, d] }[e.key];

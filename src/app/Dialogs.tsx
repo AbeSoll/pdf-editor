@@ -1,6 +1,7 @@
 // The windows that open on top: password, unsaved changes, help, signature.
-import { useState, type ReactNode } from 'react';
-import { fileWaiting, get, openAnyway, save, set, tryPassword, unlock, useApp } from './store.ts';
+import { useEffect, useState, type ReactNode } from 'react';
+import { programFile } from './files.ts';
+import { addPassword, fileWaiting, get, openAnyway, save, set, tryPassword, unlock, useApp } from './store.ts';
 import { SignDialog } from './SignDialog.tsx';
 import { Modal } from './ui.tsx';
 
@@ -10,6 +11,8 @@ export function Dialogs() {
   const d = useApp((s) => s.dialog);
   if (d === 'sign') return <SignDialog />;
   if (d === 'password') return <Password title="This PDF needs a password" text={<>“{fileWaiting()}” is protected. Type its password to open it.</>} button="Open" go={tryPassword} />;
+  if (d === 'password-add') return <Password title="This PDF needs a password" text={<>“{fileWaiting()}” is protected. Type its password to add its pages.</>} button="Add pages" go={addPassword} />;
+  if (d === 'legal') return <Legal />;
   if (d === 'unlock') return <Password title="Unlock this file" text="The maker of this file allows looking, but not changing. If you have the owner password, type it here." button="Unlock" go={unlock} />;
   if (d === 'replace-file') return <Unsaved />;
   if (d === 'help') return <Help />;
@@ -48,6 +51,7 @@ const HOW: [string, string][] = [
   ['Change words', 'Click the words and type. Press “Done” or click somewhere else when you are finished.'],
   ['Move text', 'Click the text, then drag its frame. Pull the bars at the sides to make it wider or narrower.'],
   ['Pictures and shapes', 'Click once to pick it up. Drag to move, pull a corner to resize, pull the round handle to turn it.'],
+  ['Pages', 'Press “Page 1 of …” to see all pages. Drag them to change the order, or click one to turn, copy or delete it.'],
   ['Several things at once', 'Drag a box around them, or hold Shift and click each one.'],
   ['Small steps', 'Use the arrow keys to move something a tiny bit. Hold Shift for bigger steps.'],
   ['A mistake?', 'Press Undo as often as you like.'],
@@ -62,6 +66,14 @@ function Help() {
       <h3>Handy keys</h3>
       <table><tbody>{KEYS.map(([a, b]) => <tr key={a}><th scope="row">{a}</th><td>{b}</td></tr>)}</tbody></table>
       <p className="quiet">Your files stay on this device. Nothing is sent anywhere.</p>
+      <footer><button type="button" className="btn wide" onClick={() => set({ dialog: 'legal' })}>Fonts and parts used</button></footer>
     </Modal>
   );
+}
+
+/** Who made the fonts and program parts in here, and the terms they come with. */
+function Legal() {
+  const [text, setText] = useState('');
+  useEffect(() => { programFile('notices.txt').then((b) => setText(new TextDecoder().decode(b)), () => setText('This list could not be loaded.')); }, []);
+  return <Modal title="Fonts and parts used" onClose={close} className="help"><pre className="legal" tabIndex={0}>{text || 'Loading…'}</pre></Modal>;
 }

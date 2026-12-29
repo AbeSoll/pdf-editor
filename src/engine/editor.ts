@@ -4,6 +4,7 @@ import { addCover, addHighlight, addImage, addPicture, addShape, addStrokes, typ
 import { arrangeThings, copyThings, deleteThings, moveThings, recolor, type ShapeLook } from './content/moves.ts';
 import { colorAround, eraseArea, type Pixels } from './content/erase.ts';
 import { PageEdit } from './content/patch.ts';
+import { addBlank, bringPages, copyPages, deletePages, movePages, turnPages } from './pages.ts';
 import { FIRST_STATE, layers, readContent, type Image, type PageContent, type Part } from './content/read.ts';
 import { findThings, type Thing } from './content/things.ts';
 import { Doc, type Change, type DocState, type PageEntry, type PageShape } from './core/doc.ts';
@@ -115,16 +116,22 @@ export class Editor {
 
   // ---- Opening and saving --------------------------------------------------------
 
-  open(bytes: Uint8Array, password = ''): OpenAnswer {
+  /** Reads a file. Locked and damaged ones are read from the clean copy the drawing engine makes. */
+  private load(bytes: Uint8Array, password: string): { ok: true; drawn: PdfiumDoc; doc: Doc; repaired: boolean } | { ok: false; reason: 'password' | 'unsupported' | 'damaged' } {
     const r: OpenResult = this.engine.open(bytes, password);
     if (!r.ok) return r;
-    const warnings: Warning[] = [];
-    let doc: Doc | null = null, copy = bytes;
+    let doc: Doc | null = null, repaired = false;
     if (!r.doc.encrypted) { try { doc = new Doc(bytes); } catch { /* read the repaired copy below */ } }
     if (!doc || doc.state.pages.length !== r.doc.pageCount) {
-      try { copy = r.doc.copy(); doc = new Doc(copy); } catch { r.doc.close(); return { ok: false, reason: 'damaged' }; }
-      if (!r.doc.encrypted) warnings.push('repaired');
+      try { doc = new Doc(r.doc.copy()); } catch { r.doc.close(); return { ok: false, reason: 'damaged' }; }
+      repaired = !r.doc.encrypted;
     }
+    return { ok: true, drawn: r.doc, doc, repaired };
+  }
+  open(bytes: Uint8Array, password = ''): OpenAnswer {
+    const l = this.load(bytes, password);
+    if (!l.ok) return l;
+    const { doc } = l, r = { doc: l.drawn }, warnings: Warning[] = l.repaired ? ['repaired'] : [];
     this.close();
     this.original = r.doc; this.opened = doc;
     this.readOnly = !r.doc.mayChange;
@@ -227,6 +234,56 @@ export class Editor {
       if (Math.abs(a.width - b.width) < 1 && Math.abs(a.height - b.height) < 1) return this.original.draw(index, o);
     }
     return this.mini(p).draw(0, o);
+  }
+
+  // ---- Whole pages ---------------------------------------------------------------------
+
+  private pageStep(label: string, work: (c: Change) => number[] | void, at: number | null): { info: DocInfo; pages: number[] } {
+    const c = this.doc.change(), pages = work(c) ?? [];
+    return { info: this.apply(c, label, pages[0] ?? at), pages };
+  }
+  /** Puts pages in front of another page (null: at the end). */
+  movePages(ids: number[], before: number | null): DocInfo { return this.pageStep(ids.length > 1 ? 'Move pages' : 'Move page', (c) => movePages(c, ids, before), ids[0]).info; }
+  turnPages(ids: number[], by: number): DocInfo { return this.pageStep(ids.length > 1 ? 'Turn pages' : 'Turn page', (c) => turnPages(c, ids, by), ids[0]).info; }
+  deletePages(ids: number[]): DocInfo {
+    const all = this.doc.state.pages, last = all.findIndex((p) => ids.includes(p.id)), near = all.slice(last).find((p) => !ids.includes(p.id)) ?? all.slice(0, Math.max(0, last)).at(-1);
+    return this.pageStep(ids.length > 1 ? 'Delete pages' : 'Delete page', (c) => deletePages(c, ids), near?.id ?? null).info;
+  }
+  copyPages(ids: number[]): { info: DocInfo; pages: number[] } { return this.pageStep(ids.length > 1 ? 'Copy pages' : 'Copy page', (c) => copyPages(c, ids), null); }
+  /** An empty page behind another one, in the same size. */
+  addBlank(after: number | null): { info: DocInfo; pages: number[] } {
+    const all = this.doc.state.pages, near = this.shape(all.find((p) => p.id === after) ?? all[0]);
+    return this.pageStep('Add page', (c) => [addBlank(c, after, near.width, near.height)], null);
+  }
+  /** Adds all pages of another PDF behind a page. */
+  addPdf(bytes: Uint8Array, password: string, after: number | null): { ok: true; info: DocInfo; pages: number[] } | { ok: false; reason: 'password' | 'unsupported' | 'damaged' | 'locked' } {
+    const l = this.load(bytes, password);
+    if (!l.ok) return l;
+    const allowed = l.drawn.mayChange;
+    l.drawn.close();
+    if (!allowed) return { ok: false, reason: 'locked' };
+    const r = this.pageStep('Add pages', (c) => bringPages(c, l.doc, l.doc.state.pages, after), null);
+    this.typist.forget();
+    return { ok: true, ...r };
+  }
+  /** Turns a picture into a page of its own, the size of the page next to it. */
+  addPicturePage(picture: PictureData, after: number | null): { info: DocInfo; pages: number[] } {
+    const all = this.doc.state.pages, near = this.shape(all.find((p) => p.id === after) ?? all[0]);
+    return this.pageStep('Add page', (c) => {
+      const p = addPicture(c, picture);
+      if (!p) throw new PdfError('This picture could not be read.');
+      const long = Math.max(near.width, near.height), short = Math.min(near.width, near.height), wide = p.width > p.height, W = wide ? long : short, H = wide ? short : long, k = Math.min(W / p.width, H / p.height), w = p.width * k, h = p.height * k;
+      const id = addBlank(c, after, W, H), num = c.pages.find((x) => x.id === id)!.num, e = new PageEdit(c, num, emptyPage());
+      addImage(e, p.ref, [w, 0, 0, h, (W - w) / 2, (H - h) / 2]);
+      e.finish();
+      return [id];
+    }, null);
+  }
+  /** A new file with only some of the pages. */
+  extract(ids: number[]): Uint8Array {
+    const d = this.doc, all = d.state;
+    d.state = { ...all, pages: all.pages.filter((p) => ids.includes(p.id)) };
+    try { return this.save(); } finally { d.state = all; }
   }
 
   // ---- What is on a page ------------------------------------------------------------

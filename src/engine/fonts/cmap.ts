@@ -1,5 +1,6 @@
 // Character maps: how bytes in a page become characters, and what text they stand for.
 import { Keyword, Name, PdfString, Stream, asName, asStream, type Obj, type Resolver } from '../core/objects.ts';
+import { latin1 } from '../core/bytes.ts';
 import { decodeStream } from '../core/filters.ts';
 import { EOF, Lexer } from '../core/lexer.ts';
 
@@ -171,4 +172,17 @@ export function readToUnicode(r: Resolver, o: Obj | undefined): Map<number, stri
   }
   for (const [k, t] of out) if (!t || t === '\0') out.delete(k);
   return out;
+}
+
+/** Writes such a table for two-byte codes, or adds letters to one that is there. It lets people search and copy the text later. */
+export function writeToUnicode(names: Map<number, string>, old = ''): Uint8Array {
+  const hex = (n: number): string => n.toString(16).toUpperCase().padStart(4, '0'), list = [...names].sort((a, b) => a[0] - b[0]), end = old.lastIndexOf('endcmap');
+  let t = '';
+  for (let i = 0; i < list.length; i += 100) {
+    const part = list.slice(i, i + 100);
+    t += `${part.length} beginbfchar\n${part.map(([g, s]) => `<${hex(g)}> <${Array.from({ length: s.length }, (_, k) => hex(s.charCodeAt(k))).join('')}>`).join('\n')}\nendbfchar\n`;
+  }
+  if (end >= 0) return latin1(`${old.slice(0, end)}\n${t}${old.slice(end)}`);
+  const head = '/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n';
+  return latin1(`${head}${t}endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend`);
 }

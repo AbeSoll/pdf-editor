@@ -137,12 +137,14 @@ export function layOut(f: Flow): Layout {
       }
       // Fill the line word by word.
       const limit = f.right === null ? paper(start) : sideways ? width : width - (start - f.left);
+      // One ordinary word may stick out of a narrow block: that looks better than a broken word.
+      const most = f.right === null || f.free ? limit : Math.max(limit, Math.min(paper(start), 12 * f.base));
       let x = 0, cut = -1, j = i, slack = 0;
       for (; j < q; j++) {
         const c = cells[j];
         if (isBlank(c)) { x += step(f, j, justify); if (justify) slack += 0.2 * c.w; cut = j + 1; continue; }
         const w = c.split && j < q - 1 ? c.w : shown(j);
-        if (x + w > limit + slack + 0.02 * f.base && j > i) break;
+        if (x + w > (cut > i ? limit + slack : most) + 0.02 * f.base && j > i) break;
         x += step(f, j, justify);
         const n = cells[j + 1];
         if (c.split || (/^[-\u2010\u2013\u2014]$/.test(c.t) && j > i && n && !isBlank(n) && !isBlank(cells[j - 1])) || (n && (wideChar(c.t) || wideChar(n.t)) && !NO_START.includes(n.t) && c.t !== '\uff08' && c.t !== '\u300c')) cut = j + 1;

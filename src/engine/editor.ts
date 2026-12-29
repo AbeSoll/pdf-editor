@@ -123,13 +123,16 @@ export class Editor {
 
   /** Reads a file. Locked and damaged ones are read from the clean copy the drawing engine makes. */
   private load(bytes: Uint8Array, password: string): { ok: true; drawn: PdfiumDoc; doc: Doc; repaired: boolean } | { ok: false; reason: 'password' | 'unsupported' | 'damaged' } {
-    const r: OpenResult = this.engine.open(bytes, password);
+    let r: OpenResult = this.engine.open(bytes, password), doc: Doc | null = null, repaired = false;
+    if (!r.ok && r.reason === 'damaged') { // our own reader finds its way through more kinds of damage
+      try { bytes = new Doc(bytes).save(); r = this.engine.open(bytes); repaired = true; } catch { /* nothing to be done */ }
+      if (r.ok && !r.doc.pageCount) { r.doc.close(); return { ok: false, reason: 'damaged' }; }
+    }
     if (!r.ok) return r;
-    let doc: Doc | null = null, repaired = false;
     if (!r.doc.encrypted) { try { doc = new Doc(bytes); } catch { /* read the repaired copy below */ } }
     if (!doc || doc.state.pages.length !== r.doc.pageCount) {
       try { doc = new Doc(r.doc.copy()); } catch { r.doc.close(); return { ok: false, reason: 'damaged' }; }
-      repaired = !r.doc.encrypted;
+      repaired ||= !r.doc.encrypted;
     }
     return { ok: true, drawn: r.doc, doc, repaired };
   }

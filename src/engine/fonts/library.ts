@@ -1,9 +1,11 @@
 // The fonts that come with the program. They are used for new text, and for letters that the
 // document's own font does not contain (most PDFs only store the letters they needed).
 import type { Change } from '../core/doc.ts';
-import { latin1 } from '../core/bytes.ts';
+import { latin1, toLatin1 } from '../core/bytes.ts';
+import { decodeStream } from '../core/filters.ts';
 import { asDict, asStream, Dict, Name, PdfString, Ref, Stream, type Obj, type Resolver } from '../core/objects.ts';
-import { PdfFont, type FontStyle } from './pdffont.ts';
+import { readToUnicode, writeToUnicode } from './cmap.ts';
+import { loadFont, PdfFont, type FontStyle } from './pdffont.ts';
 import { Sfnt } from './sfnt.ts';
 
 export type FamilyId = 'sans' | 'serif' | 'mono' | 'humanist' | 'book' | 'hand' | 'script' | 'pen' | 'symbols' | 'symbols2';
@@ -145,10 +147,25 @@ export class FontShelf {
     const file = c.add(new Stream(new Dict(), s.subset(list)));
     const names = new Map<number, string>();
     for (const [ch, g] of s.unicode!) if (all.has(g)) { const o = names.get(g); if (o === undefined || ch < o.codePointAt(0)!) names.set(g, String.fromCodePoint(ch)); }
-    const d = fontDict(`${tag(list)}+${face.name}`, s, widthList(s, list), file, c.add(new Stream(new Dict(), toUnicode(names))), face.look, c);
+    const d = fontDict(`${tag(list)}+${face.name}`, s, widthList(s, list), file, c.add(new Stream(new Dict(), writeToUnicode(names))), face.look, c);
     contents.set(d, all);
     c.put(ref.num, d);
   }
+}
+
+/** Completes a font of the document for letters it was not used for so far: what they mean, and how wide they are. */
+export function teach(c: Change, num: number, font: PdfFont, letters: Iterable<number>): void {
+  const old = asDict(c, new Ref(num));
+  if (!old) return;
+  const now = loadFont(c, old), codes = [...letters], wide = codes.filter((n) => font.short(n) && now.short(n)).map((n): [number, number] => [n, font.natural(n)]);
+  let d = wide.length ? now.widened(wide, (o) => c.add(o)) : old;
+  if (codes.some((n) => !now.told(n))) {
+    const s = asStream(c, old.get('ToUnicode')), known = readToUnicode(c, s ?? undefined), table = known && s instanceof Stream ? toLatin1(decodeStream(c, s).data) : '', names = new Map<number, string>();
+    for (const n of [...(known ? [] : font.used), ...codes]) { const t = font.text(n); if (t && !known?.has(n)) names.set(n, t); }
+    if (!table.includes('endcmap')) for (const [n, t] of known ?? []) names.set(n, t);
+    d = d.with({ ToUnicode: c.add(new Stream(new Dict(), writeToUnicode(names, table))) });
+  }
+  if (d !== old) c.put(num, d);
 }
 
 function tag(glyphs: number[]): string {
@@ -185,18 +202,6 @@ function widthList(s: Sfnt, glyphs: number[]): Obj[] {
     i = j;
   }
   return out;
-}
-
-/** The table that lets people search and copy the text later. */
-export function toUnicode(names: Map<number, string>): Uint8Array {
-  const hex = (n: number, digits = 4): string => n.toString(16).toUpperCase().padStart(digits, '0');
-  const list = [...names].sort((a, b) => a[0] - b[0]);
-  let t = '/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n';
-  for (let i = 0; i < list.length; i += 100) {
-    const part = list.slice(i, i + 100);
-    t += `${part.length} beginbfchar\n${part.map(([g, s]) => `<${hex(g)}> <${Array.from({ length: s.length }, (_, k) => hex(s.charCodeAt(k))).join('')}>`).join('\n')}\nendbfchar\n`;
-  }
-  return latin1(`${t}endcmap\nCMapName currentdict /CMap defineresource pop\nend\nend`);
 }
 
 /** Every font a page can use, nested drawings included. */

@@ -42,16 +42,17 @@ export function arrangeThings(edit: PageEdit, things: Thing[], to: 'front' | 'ba
 /** Draws copies of things, which may come from another page. */
 export function copyThings(edit: PageEdit, things: Thing[], t: Mat): void {
   const at = edit.end();
-  edit.insert(at, drawThings(edit, things, t, at));
+  edit.insert(at, drawThings(edit, things, t, at, true));
   for (const x of things) if (x.block?.vertical) moveVertical(edit, x.block, t, at);
 }
-function drawThings(edit: PageEdit, things: Thing[], t: Mat, at: Place): string {
+/** Copies are marked as things of their own, so they do not grow together with what they lie on. */
+function drawThings(edit: PageEdit, things: Thing[], t: Mat, at: Place, copy = false): string {
   const out: string[] = [];
   for (const x of things) {
     if (x.block && !x.block.vertical) { const m = moveFlow(flowOf(x.block), x.block.frame, t); out.push(emitText(edit, at, m.frame, m.flow, layOut(m.flow))); continue; }
     if (x.block) continue;
     const body = x.items.map((i) => edit.copyOf(at, i, t)).join('\n');
-    out.push(x.mark ? `/${GROUP_MARK} BMC\nq ${matText(ID)} cm\n${body}\nQ EMC` : body);
+    out.push(x.mark || (copy && x.kind === 'shape') ? `/${GROUP_MARK} BMC\nq ${matText(ID)} cm\n${body}\nQ EMC` : body);
   }
   return out.join('\n');
 }

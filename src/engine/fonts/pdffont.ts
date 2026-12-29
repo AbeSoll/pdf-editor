@@ -116,7 +116,7 @@ export class PdfFont {
   private readStyle(flags: number): FontStyle {
     const n = this.name, low = n.toLowerCase();
     const weight = asNum(this.r, this.descriptor?.get('FontWeight'), 0), stem = asNum(this.r, this.descriptor?.get('StemV'), 0);
-    const bold = /bold|black|heavy|demi(?!li)|[-,]bd\b|cmbx|\bcmb\d/i.test(n) || weight >= 600 || (flags & 262144) !== 0 || (!/light|regular|book|medium|roman/i.test(n) && stem >= 150);
+    const bold = /bold|black|heavy|demi(?!li)|[-,]bd\b|cmbx|sfbx|\bcmb\d|nimbusrom\w*-medi/i.test(n) || weight >= 600 || (flags & 262144) !== 0 || (!/light|regular|book|medium|roman/i.test(n) && stem >= 150);
     const italic = /ital|obli|slanted|cmti|cmsl/i.test(n) || (flags & 64) !== 0 || Math.abs(asNum(this.r, this.descriptor?.get('ItalicAngle'), 0)) > 3;
     const mono = /mono|courier|consol|typewriter|menlo|cmtt|inconsolata|lucidacons/i.test(n) || (flags & 1) !== 0;
     const sans = /sans|arial|helvet|calibri|verdana|tahoma|segoe|gothic|roboto|inter|lato|cmss/i.test(n);
@@ -191,6 +191,25 @@ export class PdfFont {
     if (p?.sfnt) { const g = this.fromGlyph(this.gid(code)); if (g) return g; }
     if (code >= 32 && code < 256 && (!this.embedded || p?.kind === 'truetype') && !name) return glyphText(encoding('WinAnsi')[code] ?? '');
     return code >= 32 && code < 127 ? String.fromCharCode(code) : ''; // a guess, but usually right
+  }
+
+  /** False when other programs may not know the text of a code: letters the file did not use so far are often missing in its table. */
+  told(code: number): boolean { return !this.type0 || !!this.toUnicode?.has(code) || !!this.cmap?.charset; }
+  /** True when a letter nobody used so far has a wrong width in the file, although the font itself knows better. */
+  short(code: number): boolean {
+    if (this.type3 || this.vertical || this.used.has(code)) return false;
+    const w = this.width(code), own = this.natural(code);
+    return own > 0 && Math.abs(own - w) > 0.002;
+  }
+  /** True when the file can be told what is missing for a letter. */
+  get teachable(): boolean { return this.type0 ? !!this.cmap?.identity : !this.type3 && !!asArray(this.r, this.dict.get('Widths')); }
+  /** This font with widths for more letters. */
+  widened(list: Iterable<[number, number]>, add: (o: Obj) => Obj): Dict {
+    const r = this.r, size = (w: number): number => Math.round(w * 1e5) / 100;
+    if (this.descendant) return this.dict.with({ DescendantFonts: [add(this.descendant.with({ W: [...(asArray(r, this.descendant.get('W')) ?? []), ...[...list].flatMap(([c, w]): Obj[] => [this.cid(c), [size(w)]])] }))] });
+    const old = asArray(r, this.dict.get('Widths')) ?? [], from = asNum(r, this.dict.get('FirstChar'), 0), more = new Map(list), codes = [...more.keys()];
+    const first = Math.min(from, ...codes), last = Math.max(from + old.length - 1, ...codes), missing = size(this.defaultWidth);
+    return this.dict.with({ FirstChar: first, LastChar: last, Widths: Array.from({ length: last - first + 1 }, (_, i): Obj => { const c = first + i, w = more.get(c); return w !== undefined ? size(w) : old[c - from] ?? missing; }) });
   }
 
   /** False when the text of a code is only a guess. */

@@ -3,8 +3,10 @@ import { matText, samePaint, type PageEdit, type Place } from '../content/patch.
 import { boxOf, growth, ID, invert, mul, type Box, type Mat } from '../core/matrix.ts';
 import { encodeText } from '../core/bytes.ts';
 import type { Change } from '../core/doc.ts';
+import { Ref } from '../core/objects.ts';
 import { hexText, num, stringText } from '../core/writer.ts';
-import type { FontShelf } from '../fonts/library.ts';
+import { teach, type FontShelf } from '../fonts/library.ts';
+import type { PdfFont } from '../fonts/pdffont.ts';
 import { layOut, type Flow, type LaidLine, type Layout } from './flow.ts';
 import { frameMat, isBlank, noteOf, TEXT_MARK, type Cell, type Frame, type Rule, type Style, type TextBlock } from './model.ts';
 
@@ -43,7 +45,7 @@ export function emitText(edit: PageEdit, p: Place, frame: Frame, f: Flow, lay: L
       out += `${stringText(Uint8Array.from(bytes))}] TJ\n`;
     };
     // Some fonts do not say which letters they hold; then the page has to.
-    const odd = notes && !s.twins && cells.some((c) => c.t !== '\ufffd' && s.font.text(codeNumber(c.code!), c.code!.length) !== c.t);
+    const odd = notes && !s.twins && cells.some((c) => { const n = codeNumber(c.code!); return c.t !== '\ufffd' && (s.font.text(n, c.code!.length) !== c.t || !(s.font.told(n) || canTeach(s))); });
     if (s !== last) {
       if (s.fontObj !== font || s.size !== size) { out += `${edit.name(p.part, 'Font', s.fontObj ?? s.font.dict)} ${num(s.size, 4)} Tf `; font = s.fontObj; size = s.size; }
       if (s.mode !== mode) { out += `${s.mode} Tr `; mode = s.mode; }
@@ -99,15 +101,23 @@ export function emitText(edit: PageEdit, p: Place, frame: Frame, f: Flow, lay: L
   return `/${TEXT_MARK} ${shape ? `${shape} BDC` : 'BMC'}\nq ${text}\nQ EMC`;
 }
 
-/** Stores the letters of our own fonts that a text uses. */
+const canTeach = (s: Style): boolean => s.font.teachable && s.fontObj instanceof Ref;
+
+/** Stores the letters of our own fonts that a text uses, and what new letters of the document's fonts mean. */
 export function storeFonts(c: Change, shelf: FontShelf, flow: Flow): void {
-  const used = new Map<Style, Set<number>>();
+  const used = new Map<Style, Set<number>>(), more = new Map<number, { font: PdfFont; codes: Set<number> }>();
   for (const x of flow.cells) {
-    if (!x.code || x.code.length !== 2) continue;
-    let s = used.get(x.style);
-    if (!s) used.set(x.style, s = new Set());
-    s.add(x.code[0] * 256 + x.code[1]);
+    if (!x.code) continue;
+    const n = codeNumber(x.code), o = x.style.fontObj, f = x.style.font;
+    if (shelf.faceOf(o)) {
+      const s = used.get(x.style);
+      if (s) s.add(n); else used.set(x.style, new Set([n]));
+    } else if (canTeach(x.style) && ((!f.told(n) && f.text(n) === x.t) || f.short(n))) {
+      const m = more.get((o as Ref).num);
+      if (m) m.codes.add(n); else more.set((o as Ref).num, { font: f, codes: new Set([n]) });
+    }
   }
+  for (const [n, m] of more) teach(c, n, m.font, m.codes);
   const all = new Map<ReturnType<FontShelf['faceOf']>, Set<number>>();
   for (const [s, codes] of used) {
     const face = shelf.faceOf(s.fontObj);
@@ -120,7 +130,8 @@ export function storeFonts(c: Change, shelf: FontShelf, flow: Flow): void {
 
 /** Hyphens of split words are only drawn at the end of a line. */
 const shows = (f: Flow, l: LaidLine, i: number): boolean => !(f.cells[i].split && !(l.soft && i === l.to - 1));
-const widthOf = (c: Cell): number => c.style.font.width(codeNumber(c.code!));
+/** How far the pen will move over a letter once the font is complete (see storeFonts). */
+const widthOf = (c: Cell): number => { const f = c.style.font, n = codeNumber(c.code!); return canTeach(c.style) && f.short(n) ? f.natural(n) : f.width(n); };
 const codeNumber = (b: Uint8Array): number => { let v = 0; for (const x of b) v = v * 256 + x; return v; };
 
 function lineBars(f: Flow, l: LaidLine, kind: 'under' | 'strike', out: { u0: number; u1: number; v: number; rule: Rule }[]): void {

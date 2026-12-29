@@ -1,0 +1,33 @@
+{
+  "name": "pdf-editor",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Edit any PDF in your browser: change the words, pictures and pages, sign it, fill it in, and save it. Nothing is uploaded.",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "tsc --noEmit && vite build && node scripts/one-file.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/*.test.ts",
+    "preview": "vite preview --host 127.0.0.1"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "dependencies": {
+    "@embedpdf/pdfium": "2.15.1",
+    "fflate": "0.8.4",
+    "lucide-react": "1.91.0",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "zustand": "5.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "5.2.0",
+    "typescript": "5.9.3",
+    "vite": "7.3.8"
+  }
+}

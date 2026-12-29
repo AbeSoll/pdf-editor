@@ -1,0 +1,71 @@
+// Moving, copying, deleting and recolouring things that are already on a page.
+import { ID, invert, type Mat } from '../core/matrix.ts';
+import { Name } from '../core/objects.ts';
+import { num } from '../core/writer.ts';
+import { emitText, moveVertical, replaceText } from '../text/emit.ts';
+import { flowOf, layOut } from '../text/flow.ts';
+import { moveFlow } from '../text/session.ts';
+import type { TextBlock } from '../text/model.ts';
+import { matText, type PageEdit, type Place } from './patch.ts';
+import type { Movable } from './read.ts';
+import { GROUP_MARK, type Thing } from './things.ts';
+
+export function deleteThings(edit: PageEdit, things: Thing[]): void {
+  for (const t of things) {
+    if (t.block) { if (t.block.vertical) edit.removeGlyphs(t.block.glyphs); else replaceText(edit, t.block, null); }
+    else if (t.mark) edit.deleteMark(t.mark);
+    else for (const i of t.items) edit.deleteItem(i);
+  }
+}
+
+export function moveThings(edit: PageEdit, things: Thing[], t: Mat): void {
+  for (const x of things) {
+    if (x.block) moveText(edit, x.block, t);
+    else if (x.mark && edit.moveMark(x.mark, x.items[0], t)) continue;
+    else for (const i of x.items) edit.transform(i, t, x.items.length === 1);
+  }
+}
+function moveText(edit: PageEdit, b: TextBlock, t: Mat, at?: Place): void {
+  if (b.vertical) { moveVertical(edit, b, t, at); return; }
+  const m = moveFlow(flowOf(b), b.frame, t);
+  replaceText(edit, b, m.flow, m.frame, at);
+}
+
+/** Brings things in front of everything else, or puts them behind. */
+export function arrangeThings(edit: PageEdit, things: Thing[], to: 'front' | 'back'): void {
+  const text = drawThings(edit, things, ID, to === 'front' ? edit.end() : edit.bottom);
+  deleteThings(edit, things);
+  edit.insert(to === 'front' ? edit.end() : edit.bottom, text);
+}
+
+/** Draws copies of things, which may come from another page. */
+export function copyThings(edit: PageEdit, things: Thing[], t: Mat): void {
+  const at = edit.end();
+  edit.insert(at, drawThings(edit, things, t, at));
+}
+function drawThings(edit: PageEdit, things: Thing[], t: Mat, at: Place): string {
+  const out: string[] = [];
+  for (const x of things) {
+    if (x.block && !x.block.vertical) { const m = moveFlow(flowOf(x.block), x.block.frame, t); out.push(emitText(edit, at, m.frame, m.flow, layOut(m.flow))); continue; }
+    if (x.block) continue;
+    const body = x.items.map((i) => edit.copyOf(at, i, t)).join('\n');
+    out.push(x.mark ? `/${GROUP_MARK} BMC\nq ${matText(ID)} cm\n${body}\nQ EMC` : body);
+  }
+  return out.join('\n');
+}
+
+export interface ShapeLook { stroke?: number; fill?: number | null; width?: number; alpha?: number }
+
+/** Gives shapes another colour or line thickness. */
+export function recolor(edit: PageEdit, items: Movable[], look: ShapeLook): void {
+  const rgb = (c: number, op: string): string => `${[c >> 16, (c >> 8) & 255, c & 255].map((v) => num(v / 255, 4)).join(' ')} ${op} `;
+  for (const i of items) {
+    if (i.kind !== 'path') continue;
+    let set = '';
+    if (look.stroke !== undefined && i.stroke) set += rgb(look.stroke, 'RG');
+    if (look.fill !== undefined && look.fill !== null && i.fill) set += rgb(look.fill, 'rg');
+    if (look.width !== undefined && i.stroke) { const inv = invert(i.state.ctm); set += `${num(look.width * (inv ? Math.sqrt(Math.abs(inv[0] * inv[3] - inv[1] * inv[2])) : 1), 4)} w `; }
+    if (look.alpha !== undefined) set += edit.look({ part: i.part, at: i.start, state: { ...i.state, fillAlpha: -1 } }, { fillAlpha: look.alpha, strokeAlpha: look.alpha, blend: i.state.blend ?? Name.of('Normal'), mask: i.state.mask });
+    if (set) edit.around(i, `q ${set}`, ' Q');
+  }
+}

@@ -76,7 +76,7 @@ function cff(b: Uint8Array): FontProgram | null {
     if (format === 0) for (let g = 1; g < count; g++, p += 2) set[g] = u16(p);
     else for (let g = 1; g < count;) { let id = u16(p), left = format === 1 ? b[p + 2] : u16(p + 2); p += format === 1 ? 3 : 4; for (; left >= 0 && g < count; left--) set[g++] = id++; }
   } else for (let g = 1; g < count; g++) set[g] = g;
-  const draws = (g: number): boolean => { if (g < 0 || g >= count) return false; const [a, e] = charstrings.at(g); return e - a > 3; };
+  const draws = (g: number): boolean => { if (g < 0 || g >= count) return false; const [a, e] = charstrings.at(g); return paints(b, a, e); };
   if (numbered) return { kind: 'cff', numbered, cids: new Map(set.map((c, g) => [c, g] as const)), draws, glyphCount: count };
   const byName = new Map<string, number>();
   set.forEach((s, g) => { const n = g ? sid(s) : '.notdef'; if (n && !byName.has(n)) byName.set(n, g); });
@@ -150,4 +150,18 @@ function type1(raw: Uint8Array, length1: number): FontProgram | null {
   if (/\/Encoding\s+StandardEncoding/.test(head)) encoding('Standard').forEach((n, c) => { if (n && names.has(n)) enc.set(c, n); });
   else for (const m of head.matchAll(/dup\s+(\d+)\s*\/(\S+)\s+put/g)) enc.set(Number(m[1]), m[2]);
   return { kind: 'type1', names, encoding: enc, draws: (g) => (sizes[g] ?? 0) > 12, glyphCount: sizes.length };
+}
+
+/** True when a glyph's instructions draw a line or curve, and do not just move the pen. */
+function paints(b: Uint8Array, at: number, end: number): boolean {
+  let args = 0;
+  for (let i = at; i < end;) {
+    const c = b[i];
+    if (c >= 32 || c === 28) { args++; i += c === 28 ? 3 : c < 247 ? 1 : c < 255 ? 2 : 5; continue; }
+    if (c === 14) return args >= 4; // four numbers: built from two other letters
+    if (c !== 1 && c !== 3 && c !== 4 && c !== 11 && c !== 18 && c !== 21 && c !== 22 && c !== 23) return true;
+    args = 0;
+    i++;
+  }
+  return false;
 }

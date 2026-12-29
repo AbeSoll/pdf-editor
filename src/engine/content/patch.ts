@@ -1,16 +1,24 @@
 // Changes a page by rewriting only the bytes that have to change. Everything else stays exactly as it was.
 import { concat, latin1, toLatin1 } from '../core/bytes.ts';
 import type { Change } from '../core/doc.ts';
-import { Lexer } from '../core/lexer.ts';
-import { boxOf, ID, inside, invert, mul, type Box, type Mat } from '../core/matrix.ts';
-import { asDict, asStream, Dict, Name, PdfString, Ref, Stream, type Obj } from '../core/objects.ts';
+import { EOF, isRegular, Lexer } from '../core/lexer.ts';
+import { boxOf, growth, ID, inside, invert, join, mul, tx, ty, type Box, type Mat } from '../core/matrix.ts';
+import { asDict, asNums, asStream, Dict, Keyword, Name, PdfString, Ref, resolve, Stream, type Obj, type Resolver } from '../core/objects.ts';
 import { nameText, num, objText, stringText } from '../core/writer.ts';
-import { FIRST_STATE, type Clip, type Glyph, type GState, type Image, type Level, type Mark, type PageContent, type PageItem, type Paint, type Part, type Path, type Shade, type Show } from './read.ts';
+import { FIRST_STATE, inlineImage, type Clip, type Form, type Glyph, type GState, type Level, type Mark, type Movable, type PageContent, type PageItem, type Paint, type Part, type Path, type Show } from './read.ts';
 
 interface Patch { start: number; end: number; text: string | Uint8Array; seq: number }
 
 /** A spot between two instructions, and the state things are in there. */
-export interface Place { part: Part; at: number; state: GState; atEnd?: boolean }
+export interface Place {
+  part: Part;
+  at: number;
+  state: GState;
+  atEnd?: boolean;
+  /** Levels that are left before drawing here, and the instructions that go back into them. */
+  leave?: number;
+  back?: string;
+}
 
 /** Names of things added by this program start with this. */
 const PREFIX = 'PdfE';
@@ -32,7 +40,8 @@ export class PageEdit {
     l.push({ start, end, text, seq: this.seq++ });
   }
   insert(p: Place, text: string): void {
-    if (p.atEnd) this.tail += `${text}\n`; else this.put(p.part, p.at, p.at, `\n${text}\n`);
+    if (p.atEnd) this.tail += `${text}\n`;
+    else this.put(p.part, p.at, p.at, p.leave ? `\n${'Q '.repeat(p.leave)}\n${text}\n${p.back}` : `\n${text}\n`);
   }
   /** What is added after everything else on the page. */
   private tail = '';
@@ -68,11 +77,13 @@ export class PageEdit {
   private readonly unmarked = new Set<unknown>();
 
   /** Makes an item disappear without disturbing anything around it. */
-  deleteItem(i: PageItem): void {
+  deleteItem(i: PageItem | Form): void {
     if (i.kind === 'text') this.removeGlyphs(i.glyphs);
     else if (i.kind === 'path') this.put(i.part, i.end - i.op.length, i.end, 'n'); // the outline may still be needed for clipping
     else this.put(i.part, i.start, i.end, '');
   }
+  /** Puts instructions right before and after an item. */
+  around(i: PageItem | Form, before: string, after: string): void { this.put(i.part, i.start, i.start, before); this.put(i.part, i.end, i.end, after); }
   /** Removes everything between a mark and its end. Only for marks this program made. */
   deleteMark(m: Mark): void { this.put(m.part, m.start, m.close, ''); }
   /** Removes a whole nested drawing. */
@@ -80,21 +91,24 @@ export class PageEdit {
 
   // ---- Moving -----------------------------------------------------------------
 
-  /** Moves, turns or resizes a picture or shape. */
-  transform(i: Image | Path | Shade, t: Mat): void {
-    const before = 'box' in i ? i.box : ([0, 0, 0, 0] as Box), after = boxOf(t, i.kind === 'image' ? boxOf(i.state.ctm, [0, 0, 1, 1]) : before);
-    const inv = invert(i.state.ctm);
+  /** Moves, turns or resizes a picture or shape. Lines keep their thickness when `thin` is set. */
+  transform(i: Movable, t: Mat, thin = false): void {
+    const full = fullBox(i), inv = invert(i.state.ctm), after = boxOf(t, full);
     if (!inv) return;
-    const free = !i.state.clip || inside(after, i.state.clip.box, 0.5);
-    const w = free ? this.wrapOf(i.part, i.level, i.start, i.end) : null;
+    // Outlines, masks and patterns that belong to the thing have to move along with it.
+    const alone = i.kind !== 'shade' && !i.state.mask && !cuts(i.state.clip, full) && !cuts(i.state.clip, this.onPaper(after)) && !(i.kind === 'path' && hasPattern(i));
+    const clean = i.kind === 'path' && !i.clips && onlyOutline(i), only = (t[0] === 1 && t[1] === 0 && t[2] === 0 && t[3] === 1) || (thin && i.kind === 'path' && i.stroke);
+    if (alone && clean && only) { this.put(i.part, i.start, i.outlineEnd, movedOutline(toLatin1(i.part.data, i.start, i.outlineEnd), mul(mul(i.state.ctm, t), inv), growth(i.state.ctm))); return; }
+    const w = alone ? this.wrapOf(i.part, i.level, i.start, i.end) : null;
     if (w) { this.moveWrap(w, i.state.ctm, t); return; }
-    if (i.kind !== 'shade' && free && (i.kind === 'image' || onlyOutline(i))) {
+    if (alone && (i.kind !== 'path' || clean)) {
       this.put(i.part, i.start, i.start, `q ${matText(mul(mul(i.state.ctm, t), inv))} cm `);
       this.put(i.part, i.end, i.end, ' Q');
       return;
     }
     this.deleteItem(i);
-    this.addCopy(i, t);
+    const p = this.placeFrom(i.part, i.level, i.end, (i.kind === 'path' && i.after) || i.state, after);
+    this.insert(p, this.copyOf(p, i, t));
   }
 
   /** The "q ... cm" put around something by an earlier move, if that is all there is around it. */
@@ -107,48 +121,96 @@ export class PageEdit {
     if (inv && old) this.put(w.part, w.start, w.start + old[0].length, `q ${matText(mul(mul(ctm, t), inv))} cm `);
   }
 
-  /** Draws the item again, moved by t, together with the outlines that cut it off. */
-  addCopy(i: Image | Path | Shade, t: Mat): void {
-    const whole = i.kind === 'image' ? boxOf(i.state.ctm, [0, 0, 1, 1]) : i.box, after = boxOf(t, whole);
-    const p = this.placeAfter(i, after), back = invert(p.state.ctm) ?? ID;
-    const kept = new Set<Clip>();
-    for (let c = p.state.clip; c; c = c.parent) kept.add(c);
+  /** Moves a drawing this program added: everything in it sits behind one "cm". */
+  moveMark(m: Mark, any: Movable, t: Mat): boolean {
+    let level: Level | null = any.level, part: Part = any.part;
+    while (part !== m.part && part.from) { level = part.from.level; part = part.from.part; }
+    for (; level?.parent; level = level.parent) if (level.start >= m.end && level.start <= m.end + 3) break;
+    if (!level?.parent) return false;
+    const old = /^q ([-\d.]+) ([-\d.]+) ([-\d.]+) ([-\d.]+) ([-\d.]+) ([-\d.]+) cm/.exec(toLatin1(m.part.data, level.start, Math.min(level.start + 200, level.end))), inv = invert(level.outside.ctm);
+    if (!old || !inv) return false;
+    const now = mul(mul(old.slice(1, 7).map(Number) as unknown as Mat, level.outside.ctm), t);
+    this.put(m.part, level.start, level.start + old[0].length, `q ${matText(mul(now, inv))} cm`);
+    return true;
+  }
+
+  /** Instructions that draw the item at a place, moved by t, together with the outlines that cut it off. */
+  copyOf(p: Place, i: Movable, t: Mat): string {
+    const full = fullBox(i), back = invert(p.state.ctm) ?? ID, chain: Clip[] = [], stop = new Set<Clip>();
     let clip = '';
-    const chain: Clip[] = [];
-    for (let c = i.state.clip; c; c = c.parent) if (!kept.has(c)) chain.push(c);
+    for (let c = i.state.clip; c; c = c.parent) {
+      if (c.text || !(i.kind === 'shade' || cutsOne(c, full))) continue;
+      const same = [...stop].some((o) => c!.rect && o.rect && inside(o.own, c!.own)); // a smaller one does it already
+      if (!same) { chain.push(c); stop.add(c); }
+    }
     for (const c of chain.reverse()) {
-      if (c.text || c.rule === 'BBox' || inside(whole, c.own, 0.5)) continue; // cannot be repeated, or cut nothing off
       const m = mul(mul(c.ctm, t), back), undo = invert(m);
-      if (undo) clip += `${matText(m)} cm ${toLatin1(c.part.data, c.start, c.end)} ${c.rule} n ${matText(undo)} cm `;
+      if (undo && c.rule) clip += `${matText(m)} cm ${toLatin1(c.part.data, c.start, c.end)} ${c.rule} n ${matText(undo)} cm `;
     }
     let body: string;
-    if (i.kind === 'path') body = `${toLatin1(i.part.data, i.start, i.end - i.op.length).replace(/\bW\*?\s*$/, '')} ${i.op}`;
+    if (i.kind === 'path') body = `${outlineOf(i)} ${i.op}`;
     else if (i.kind === 'image') body = i.obj ? `${this.name(p.part, 'XObject', i.obj)} Do` : toLatin1(i.part.data, i.start, i.end);
+    else if (i.kind === 'form') body = `${this.name(p.part, 'XObject', asDict(this.change, i.part.resources.get('XObject'))?.get(i.inner.from!.name) ?? null)} Do`;
     else body = `${this.name(p.part, 'Shading', i.obj)} sh`;
-    this.insert(p, `q ${clip}${matText(mul(mul(i.state.ctm, t), back))} cm ${this.replay(p, i.state)}${body} Q`);
+    return `q ${clip}${this.replay(p, this.seenFrom(i, p.part), false, t, i.part)}${matText(mul(mul(i.state.ctm, t), back))} cm ${body} Q`;
+  }
+  /** The state of an item, with what the drawings around it add when it is taken out of them. */
+  private seenFrom(i: Movable, to: Part): GState {
+    let s = i.state;
+    for (let part = i.part; part !== to && part.from; part = part.from.part) {
+      if (!part.group) continue;
+      const o = part.from.state;
+      s = { ...s, fillAlpha: s.fillAlpha * o.fillAlpha, strokeAlpha: s.strokeAlpha * o.fillAlpha, blend: s.blend ?? o.blend, mask: s.mask ?? o.mask, maskAt: s.mask ? s.maskAt : o.maskAt };
+    }
+    return s;
   }
 
   // ---- Finding a spot ---------------------------------------------------------
 
   /** The first spot after an item where nothing cuts off the given area. */
   placeAfter(i: PageItem, need: Box, old?: Box): Place {
-    return i.kind === 'text' ? this.placeFrom(i.part, i.object.level, i.object.end, i.object.after, need, old) : this.placeFrom(i.part, i.level, i.end, i.state, need, i.box);
+    return i.kind === 'text' ? this.placeFrom(i.part, i.object.level, i.object.end, i.object.after, need, old) : this.placeFrom(i.part, i.level, i.end, (i.kind === 'path' && i.after) || i.state, need, i.box);
   }
   placeFrom(part: Part, level: Level, at: number, state: GState, need: Box, old?: Box): Place {
-    const first = part, paper = this.paper;
-    const seen: Box = [Math.max(need[0], paper[0]), Math.max(need[1], paper[1]), Math.min(need[2], paper[2]), Math.min(need[3], paper[3])];
+    const first = part, seen = this.onPaper(need);
     for (;;) {
-      if ((!state.clip || inside(seen, state.clip.box, 1) || (first === part && old && inside(need, old, 1))) && !hasTextClip(state.clip)) return { part, at, state };
+      if (!cuts(state.clip, seen, 1) || (first === part && old && inside(need, old, 1) && !hasTextClip(state.clip))) return { part, at, state };
+      // Leave the levels with the outlines that are in the way, draw, and go back in: so the order of things stays.
+      const levels: Level[] = [];
+      let s = state;
+      for (let l: Level | null = level; l && cuts(s.clip, seen, 1); l = l.parent) { levels.unshift(l); s = l.parent ? l.outside : outside(part); }
+      const back = this.goBack(levels, at);
+      if (back !== null) {
+        if (levels[0] === part.root) { if (part.from) this.unrolled.set(part, join(this.unrolled.get(part) ?? null, seen)); else this.wrap = true; }
+        return { part, at, state: s, leave: levels.length, back };
+      }
       if (level.parent && level.closed) { at = level.end; state = level.outside; level = level.parent; continue; }
-      if (!level.parent && part.from) { const f: NonNullable<Part['from']> = part.from; part = f.part; at = f.end; state = f.state; level = f.level; continue; }
+      if (part.from) { const f: NonNullable<Part['from']> = part.from; part = f.part; at = f.end; state = f.state; level = f.level; continue; }
       return this.end();
     }
   }
-  private get paper(): Box {
-    const b = (this.change.doc.shape(this.num)).box;
-    return b;
+  /** The part of an area that lies on the paper: only that has to stay visible. */
+  private onPaper(b: Box): Box {
+    const p = (this.paper ??= this.change.doc.shape(this.num).box);
+    return [Math.max(b[0], p[0]), Math.max(b[1], p[1]), Math.min(b[2], p[2]), Math.min(b[3], p[3])];
   }
+  private paper: Box | null = null;
 
+  /** Instructions that enter levels again, the way they were at a spot inside them. */
+  private goBack(levels: Level[], at: number): string | null {
+    let out = '';
+    for (let i = 0; i < levels.length; i++) {
+      const l = levels[i], text = stateSoFar(this.change, l.part, l.parent ? l.start + 1 : 0, i + 1 < levels.length ? levels[i + 1].start : at);
+      if (text === null) return null;
+      out += `${!l.parent && l.part.from ? EDGE : 'q'} ${text}\n`;
+    }
+    return out;
+  }
+  /** Nested drawings in which something now lies outside their frame: the area it needs on the page. */
+  private readonly unrolled = new Map<Part, Box>();
+
+  /** The very start of the page, behind everything. */
+  get bottom(): Place { return { part: this.content.parts[0], at: 0, state: FIRST_STATE }; }
   /** The very end of the page, on top of everything. */
   end(): Place {
     const p = this.content.parts[0], s = p.finish;
@@ -160,11 +222,12 @@ export class PageEdit {
   // ---- Writing the state things were drawn in -----------------------------------
 
   /** Instructions that turn the state at a place into the state an item needs. */
-  replay(p: Place, s: GState, text = false): string {
-    const o = p.state;
+  replay(p: Place, s: GState, text = false, moved: Mat = ID, from: Part = p.part): string {
+    const o = p.state, still = moved === ID && from === p.part;
+    const paint = (x: Paint): Paint => (x.pattern && !still ? { ...x, pattern: this.movedPattern(x.pattern, mul(mul(from.start.ctm, moved), invert(p.part.start.ctm) ?? ID)) } : x);
     let t = '';
-    if (!samePaint(o.fill, s.fill)) t += this.paint(p.part, s.fill, false);
-    if (!samePaint(o.stroke, s.stroke)) t += this.paint(p.part, s.stroke, true);
+    if (!samePaint(o.fill, s.fill) || (s.fill.pattern && !still)) t += this.paint(p.part, paint(s.fill), false);
+    if (!samePaint(o.stroke, s.stroke) || (s.stroke.pattern && !still)) t += this.paint(p.part, paint(s.stroke), true);
     if (!text) {
       if (o.lineWidth !== s.lineWidth) t += `${num(s.lineWidth)} w `;
       if (o.cap !== s.cap) t += `${num(s.cap)} J `;
@@ -172,7 +235,10 @@ export class PageEdit {
       if (o.miter !== s.miter) t += `${num(s.miter)} M `;
       if (o.dash[1] !== s.dash[1] || o.dash[0].join() !== s.dash[0].join()) t += `[${s.dash[0].map((v) => num(v)).join(' ')}] ${num(s.dash[1])} d `;
     }
-    return t + this.look(p, s);
+    if (!s.mask || (still && sameObj(o.mask, s.mask))) return t + this.look(p, s);
+    // A mask lies where it was set.
+    const there = mul(mul(s.maskAt, moved), invert(p.state.ctm) ?? ID), home = invert(there);
+    return home ? `${t}${matText(there)} cm ${this.look({ ...p, state: { ...o, mask: null } }, s)}${matText(home)} cm ` : t + this.look(p, s);
   }
   /** See-through settings. */
   look(p: Place, s: Pick<GState, 'fillAlpha' | 'strokeAlpha' | 'blend' | 'mask'>): string {
@@ -180,6 +246,13 @@ export class PageEdit {
     if (o.fillAlpha === s.fillAlpha && o.strokeAlpha === s.strokeAlpha && sameObj(o.blend, s.blend) && sameObj(o.mask, s.mask)) return '';
     const d = Dict.of({ Type: Name.of('ExtGState'), ca: s.fillAlpha, CA: s.strokeAlpha, BM: s.blend ?? Name.of('Normal'), SMask: s.mask ?? Name.of('None') });
     return `${this.shared(p.part, 'ExtGState', d)} gs `;
+  }
+  /** Patterns are fixed to the paper: something that moves needs its own copy. */
+  private movedPattern(o: Obj, t: Mat): Obj {
+    const x = resolve(this.change, o), d = asDict(this.change, o);
+    if (!d) return o;
+    const m = (asNums(this.change, d.get('Matrix'), 6) as Mat | null) ?? ID, next = d.with({ Matrix: [...mul(m, t)].map((v) => Math.round(v * 1e7) / 1e7) });
+    return this.change.add(x instanceof Stream ? new Stream(next, x.raw) : next);
   }
   private readonly looks = new Map<string, Dict>();
   private shared(part: Part, category: string, d: Dict): string {
@@ -210,15 +283,36 @@ export class PageEdit {
     const c = this.change, touched = new Set<Part>([...this.patches.keys(), ...this.added.keys()]);
     const parts = this.content.parts;
     for (let i = parts.length - 1; i > 0; i--) {
-      const p = parts[i];
-      if (!touched.has(p) || !p.from) continue;
+      const p = parts[i], need = this.unrolled.get(p);
+      if (!(touched.has(p) || need) || !p.from) continue;
       const f = p.from, original = asStream(c, f.num ? new Ref(f.num) : asDict(c, f.part.resources.get('XObject'))?.get(f.name));
       if (!original) continue;
-      const data = this.apply(p), dict = original.dict.with({ Resources: this.resources(p), Filter: undefined, DecodeParms: undefined, Length: undefined });
+      let data = this.apply(p), paper: Obj | undefined = original.dict.get('BBox'), spot: Place | null = null;
+      if (need) {
+        // The frame gets bigger, and what was inside keeps its old edges as an outline of its own.
+        const inv = invert(p.start.ctm) ?? ID, b = p.paper;
+        let edge = b ? `q ${num(b[0])} ${num(b[1])} ${num(b[2] - b[0])} ${num(b[3] - b[1])} re W n` : 'q';
+        if (b) paper = [...join(b, boxOf(inv, need))];
+        if (cuts(f.state.clip, need, 1)) {
+          spot = this.placeFrom(f.part, f.level, f.start, f.state, need);
+          if (spot.part !== f.part) spot = null;
+          const left = new Set<Clip>();
+          for (let k = spot?.state.clip ?? null; k; k = k.parent) left.add(k);
+          for (let k = spot && f.state.clip; k && !left.has(k); k = k.parent) {
+            const m = mul(k.ctm, inv), undo = invert(m);
+            if (undo && k.rule) edge += ` ${matText(m)} cm ${toLatin1(k.part.data, k.start, k.end)} ${k.rule} n ${matText(undo)} cm`;
+          }
+        }
+        data = concat([latin1(`${edge}\n`), latin1(toLatin1(data).replaceAll(EDGE, edge)), latin1(`\n${'Q '.repeat(p.missing + 1)}`)]);
+      }
+      const dict = original.dict.with({ Resources: this.resources(p), BBox: paper, Filter: undefined, DecodeParms: undefined, Length: undefined });
       const ref = c.add(new Stream(dict, data));
       // Every use of a drawing gets its own copy, so editing one never changes the others.
+      let name = nameText(f.name);
       if (f.name.startsWith(PREFIX)) this.replaceName(f.part, 'XObject', f.name, ref);
-      else this.put(f.part, f.start, f.end, `${this.name(f.part, 'XObject', ref)} Do`);
+      else name = this.name(f.part, 'XObject', ref);
+      if (spot) this.put(f.part, f.start, f.end, `\n${'Q '.repeat(spot.leave ?? 0)}\nq ${this.replay(spot, f.state)}${matText(mul(f.state.ctm, invert(spot.state.ctm) ?? ID))} cm ${name} Do Q\n${spot.back ?? ''}`);
+      else if (!f.name.startsWith(PREFIX)) this.put(f.part, f.start, f.end, `${name} Do`);
       touched.add(f.part);
     }
     const page = parts[0];
@@ -241,18 +335,25 @@ export class PageEdit {
   }
   private apply(p: Part): Uint8Array {
     const list = [...(this.patches.get(p) ?? [])];
-    if (this.wrap && !p.from) for (const [a, b] of p.extra) list.push({ start: a, end: b, text: '', seq: this.seq++ });
+    if (p.from ? this.unrolled.has(p) : this.wrap) for (const [a, b] of p.extra) list.push({ start: a, end: b, text: '', seq: this.seq++ });
     if (!list.length) return p.data;
-    const closing = (x: Patch): number => (x.text === ' Q' ? 0 : 1);
+    const closing = (x: Patch): number => (x.text === ' Q' ? 0 : 1); // what ends an item comes before what starts the next
     list.sort((a, b) => a.start - b.start || a.end - b.end || closing(a) - closing(b) || a.seq - b.seq);
-    const out: Uint8Array[] = [];
-    let at = 0;
+    const out: Uint8Array[] = [], gap = Uint8Array.of(32);
+    let at = 0, before = 32;
+    const push = (b: Uint8Array): void => { // two words must never run together
+      if (!b.length) return;
+      if (isRegular(before) && isRegular(b[0])) out.push(gap);
+      out.push(b);
+      before = b[b.length - 1];
+    };
     for (const x of list) {
-      if (x.start < at) { if (x.start === x.end) { out.push(typeof x.text === 'string' ? latin1(x.text) : x.text); } continue; }
-      out.push(p.data.subarray(at, x.start), typeof x.text === 'string' ? latin1(x.text) : x.text);
+      const text = typeof x.text === 'string' ? latin1(x.text) : x.text;
+      if (x.start < at) { if (x.start === x.end) push(text); continue; }
+      push(p.data.subarray(at, x.start)); push(text);
       at = x.end;
     }
-    out.push(p.data.subarray(at));
+    push(p.data.subarray(at));
     return concat(out);
   }
 }
@@ -263,14 +364,108 @@ export function matText(m: Mat): string {
 }
 export const samePaint = (a: Paint, b: Paint): boolean => a === b || (sameObj(a.space, b.space) && sameObj(a.pattern, b.pattern) && a.v.length === b.v.length && a.v.every((x, i) => x === b.v[i]));
 const sameObj = (a: Obj, b: Obj): boolean => a === b || (a instanceof Ref && b instanceof Ref && a.num === b.num);
+/** Everything an item would cover if nothing cut it off. */
+const fullBox = (i: Movable): Box => (i.kind === 'image' ? boxOf(i.state.ctm, [0, 0, 1, 1]) : i.kind === 'shade' ? i.box : i.full);
+const hasPattern = (i: Path): boolean => (i.fill && !!i.state.fill.pattern) || (i.stroke && !!i.state.stroke.pattern);
+/** The state around a whole stream of instructions: the empty page, or the place where a nested drawing is used. */
+const outside = (p: Part): GState => (p.from ? { ...p.start, clip: null } : FIRST_STATE);
+/** Stands for "enter the drawing inside its old edges" until those are known. */
+const EDGE = '%PdfE-edge%';
+const cutsOne = (c: Clip, b: Box, slack = 0.5): boolean => !c.rect || !inside(b, c.own, slack);
+/** True when an area may be cut off by the outlines that are in force. */
+function cuts(c: Clip | null, b: Box, slack = 0.5): boolean { for (; c; c = c.parent) if (cutsOne(c, b, slack)) return true; return false; }
 const hasTextClip = (c: Clip | null): boolean => { for (; c; c = c.parent) if (c.text) return true; return false; };
 
+/** An outline with every point moved. */
+function movedOutline(text: string, t: Mat, grown: number): string {
+  const places = Math.max(2, Math.min(9, Math.ceil(Math.log10(Math.max(grown, 1e-3) * 1000)))), args: number[] = [], level = Math.abs(t[1]) < 1e-9 && Math.abs(t[2]) < 1e-9;
+  const pt = (x: number, y: number): string => `${num(tx(t, x, y), places)} ${num(ty(t, x, y), places)}`;
+  let out = '';
+  for (const w of text.split(/[\s\0]+/)) {
+    if (!w) continue;
+    if (!/^[a-z]/.test(w)) { args.push(Number.parseFloat(w) || 0); continue; }
+    if (w === 're') {
+      const [x, y, a, b] = args.slice(-4);
+      out += level ? `${pt(x, y)} ${num(a * t[0], places)} ${num(b * t[3], places)} re ` : `${pt(x, y)} m ${pt(x + a, y)} l ${pt(x + a, y + b)} l ${pt(x, y + b)} l h `;
+    } else {
+      const n = w === 'c' ? 6 : w === 'v' || w === 'y' ? 4 : w === 'h' ? 0 : 2, v = args.slice(args.length - n);
+      for (let i = 0; i < n; i += 2) out += `${pt(v[i], v[i + 1])} `;
+      out += `${w} `;
+    }
+    args.length = 0;
+  }
+  return out;
+}
+
+// Instructions that set something, and what they set. A later one makes an earlier one pointless.
+const SETS: Record<string, string> = { w: 'w', J: 'J', j: 'j', M: 'M', d: 'd', i: 'i', ri: 'ri', Tc: 'Tc', Tw: 'Tw', Tz: 'Tz', TL: 'TL', Tf: 'Tf', Tr: 'Tr', Ts: 'Ts' };
+/** Everything set between two spots of the same level, without what is drawn there. Null when it cannot be repeated. */
+function stateSoFar(r: Resolver, part: Part, from: number, to: number): string | null {
+  const lx = new Lexer(part.data, from, to, false), list: { slot: string; text: string }[] = [];
+  let depth = 0, at = -1, outline = -1, outlineEnd = 0, rule = '', args: Obj[] = [];
+  const raw = (a: number, b: number): string => toLatin1(part.data, a, b);
+  for (;;) {
+    lx.skipSpace();
+    const here = lx.pos, v = lx.next();
+    if (!(v instanceof Keyword)) { if (at < 0) at = here; args.push(v); continue; }
+    if (v === EOF) break;
+    if (at < 0) at = here;
+    const w = v.word, end = lx.pos, text = raw(at, end);
+    if (w === 'BI') inlineImage(lx, r, part.resources);
+    else if (w === 'q') depth++;
+    else if (w === 'Q') { if (depth) depth--; }
+    else if (!depth) {
+      if (SETS[w]) { if (w === 'Tr' && Number(args[args.length - 1]) >= 4) return null; list.push({ slot: SETS[w], text }); }
+      else if (w === 'cm') list.push({ slot: '', text });
+      else if (w === 'gs') list.push({ slot: `gs ${text}`, text });
+      else if (w === 'g' || w === 'rg' || w === 'k') list.push({ slot: 'fill', text });
+      else if (w === 'G' || w === 'RG' || w === 'K') list.push({ slot: 'stroke', text });
+      else if (w === 'cs' || w === 'CS') list.push({ slot: w === 'cs' ? 'fill:' : 'stroke:', text });
+      else if (w === 'sc' || w === 'scn') list.push({ slot: 'fill+', text });
+      else if (w === 'SC' || w === 'SCN') list.push({ slot: 'stroke+', text });
+      else if (w === 'TD') list.push({ slot: 'TL', text: `${objText(-Number(args[args.length - 1] ?? 0))} TL` });
+      else if (w === '"') list.push({ slot: 'Tw', text: `${objText(args[args.length - 3] ?? 0)} Tw` }, { slot: 'Tc', text: `${objText(args[args.length - 2] ?? 0)} Tc` });
+      else if (w === 'W' || w === 'W*') rule = w;
+      else if (OUTLINE.has(w)) { if (outline < 0) outline = at; outlineEnd = end; }
+      else if (PAINTS.has(w)) { if (outline >= 0 && rule) list.push({ slot: '', text: `${raw(outline, outlineEnd)} ${rule} n` }); outline = -1; rule = ''; }
+    } else if (PAINTS.has(w)) { outline = -1; rule = ''; }
+    args = []; at = -1;
+  }
+  const done = new Set<string>(), out: string[] = [];
+  for (let i = list.length - 1; i >= 0; i--) {
+    const { slot, text } = list[i];
+    if (slot) {
+      if (done.has(slot)) continue;
+      done.add(slot);
+      const kind = slot.replace(/[+:]$/, '');
+      // A new colour space alone does not change the colour in every reader, so the colour before it is kept as well.
+      if (slot === kind) done.add(`${kind}+`).add(`${kind}:`); else if (slot === `${kind}:` && done.has(`${kind}+`)) done.add(kind);
+    }
+    out.push(text);
+  }
+  return out.reverse().join('\n');
+}
+const PAINTS = new Set(['S', 's', 'f', 'F', 'f*', 'B', 'B*', 'b', 'b*', 'n']);
 const OUTLINE = new Set(['m', 'l', 'c', 'v', 'y', 'h', 're', 'W', 'W*']);
 /** True when nothing but the outline is written between its start and the painting instruction. */
 function onlyOutline(p: Path): boolean {
   const t = toLatin1(p.part.data, p.start, Math.min(p.end - p.op.length, p.start + 200_000));
   for (const w of t.match(/[A-Za-z*'"]+/g) ?? []) if (!OUTLINE.has(w)) return false;
   return true;
+}
+
+/** The instructions that make the outline, without anything else that stands between them. */
+function outlineOf(p: Path): string {
+  const text = toLatin1(p.part.data, p.start, p.end - p.op.length);
+  if (onlyOutline(p)) return text.replace(/\bW\*?\s*$/, '');
+  const args: string[] = [], out: string[] = [];
+  for (const w of text.replace(/%[^\r\n]*/g, ' ').match(/[-+.\d]+|[A-Za-z*'"]+|\/[^\s/<>[\]()]+/g) ?? []) {
+    if (/^[-+.\d]/.test(w)) { args.push(w); continue; }
+    const n = ({ m: 2, l: 2, c: 6, v: 4, y: 4, h: 0, re: 4 } as Record<string, number>)[w];
+    if (n !== undefined) out.push(...args.slice(args.length - n), w);
+    args.length = 0;
+  }
+  return out.join(' ');
 }
 
 /** The same text instruction with some letters replaced by empty room of equal width. */

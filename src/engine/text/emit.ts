@@ -107,15 +107,34 @@ function lineBars(f: Flow, l: LaidLine, kind: 'under' | 'strike', out: { u0: num
   }
 }
 
-/** Replaces a block by its edited version, or removes it. */
-export function replaceText(edit: PageEdit, b: TextBlock, next: Flow | null, frame = b.frame): void {
+/** Replaces a block by its edited version, or removes it. It stays at the same height in the pile unless a place is given. */
+export function replaceText(edit: PageEdit, b: TextBlock, next: Flow | null, frame = b.frame, at?: Place): void {
   let last = b.glyphs[0].show;
   for (const g of b.glyphs) if (g.show.part.index > last.part.index || (g.show.part === last.part && g.show.start > last.start)) last = g.show;
   const note = noteOf(last.mark), own = note && b.glyphs.every((g) => noteOf(g.show.mark) === note) ? note : null;
   if (own) edit.deleteMark(own);
   else { edit.removeGlyphs(b.glyphs); for (const r of b.rules) edit.deleteItem(r); }
   if (!next || !next.cells.some((c) => c.code)) return;
-  const lay = layOut(next), need = areaOf(frame, lay), old = boxOf(frameMat(b.frame), [b.u0, b.bottom, b.u1, b.top]);
-  const p = own ? edit.placeFrom(own.part, last.level.parent!, own.close, last.level.outside, need, old) : edit.placeAfter(last, need, old);
+  const lay = layOut(next), need = areaOf(frame, lay), clip = last.state.clip;
+  // Text that was partly hidden stays partly hidden, but only when all of it was cut off the same way.
+  const old = b.glyphs.every((g) => g.show.state.clip === clip) ? boxOf(frameMat(b.frame), [b.u0, b.bottom, b.u1, b.top]) : undefined;
+  const p = at ?? (own ? edit.placeFrom(own.part, last.level.parent!, own.close, last.level.outside, need, old) : edit.placeAfter(last, need, old));
   edit.insert(p, emitText(edit, p, frame, next, lay));
 }
+
+/** Moves, turns or resizes text that runs from top to bottom. The letters stay as they are. */
+export function moveVertical(edit: PageEdit, b: TextBlock, t: Mat, at?: Place): void {
+  let last = b.glyphs[0].show;
+  for (const g of b.glyphs) if (g.show.part.index > last.part.index || (g.show.part === last.part && g.show.start > last.start)) last = g.show;
+  if (!at) edit.removeGlyphs(b.glyphs);
+  const p = at ?? edit.placeAfter(last, boxOf(t, boxOf(frameMat(b.frame), [b.u0, b.bottom, b.u1, b.top]))), back = invert(p.state.ctm) ?? ID;
+  let out = 'q ', state: unknown = null;
+  for (const g of b.glyphs) {
+    const s = g.show, st = s.state, [, vx, vy] = s.font.tallMetrics(g.code), m = s.m;
+    if (st !== state) { out += `${edit.replay(p, st, true)}${st.mode} Tr `; state = st; }
+    const origin: Mat = [m[0], m[1], m[2], m[3], g.x + m[0] * vx + m[2] * vy, g.y + m[1] * vx + m[3] * vy];
+    out += `BT ${edit.name(p.part, 'Font', st.fontObj ?? s.font.dict)} 1 Tf 0 Tc 0 Tw 100 Tz 0 Ts ${matText(mul(mul(origin, t), back))} Tm ${stringText(bytesOf(g.code, g.size))} Tj ET\n`;
+  }
+  edit.insert(p, `${out}Q`);
+}
+const bytesOf = (code: number, size: number): Uint8Array => { const b = new Uint8Array(size); for (let i = size - 1, c = code; i >= 0; i--) { b[i] = c & 255; c = Math.floor(c / 256); } return b; };

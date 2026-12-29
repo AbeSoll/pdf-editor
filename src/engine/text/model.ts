@@ -1,7 +1,7 @@
 // What a piece of text is made of while it is being looked at or edited.
 import type { Glyph, Mark, Paint, Path } from '../content/read.ts';
 import type { Mat } from '../core/matrix.ts';
-import type { Obj } from '../core/objects.ts';
+import { Name, type Obj } from '../core/objects.ts';
 import type { PdfFont } from '../fonts/pdffont.ts';
 
 /** The direction text runs in. Along the line is "u", up from the line is "v". */
@@ -44,6 +44,8 @@ export interface Style {
   strike: Rule | null;
   /** Copies drawn a hair's breadth away to make letters look bolder or give them a shadow. */
   twins: { du: number; dv: number; fill: Paint }[] | null;
+  /** The look that was wanted, when the letter had to be taken from another font. */
+  wish?: Style;
 }
 
 export type Align = 'left' | 'center' | 'right' | 'justify';
@@ -128,12 +130,20 @@ export function style(s: Style): Style {
   for (const o of list) {
     if (o.font === s.font && Math.abs(o.size - s.size) < 0.005 && Math.abs(o.stretch - s.stretch) < 0.002 && Math.abs(o.skew - s.skew) < 0.005 && Math.abs(o.rise - s.rise) < 0.02
       && Math.abs(o.space - s.space) < 0.002 && samePaint(o.fill, s.fill) && o.mode === s.mode && (s.mode === 0 || (samePaint(o.stroke, s.stroke) && Math.abs(o.outline - s.outline) < 0.01))
-      && o.fillAlpha === s.fillAlpha && o.strokeAlpha === s.strokeAlpha && o.blend === s.blend && o.mask === s.mask && sameRule(o.under, s.under) && sameRule(o.strike, s.strike) && sameTwins(o.twins, s.twins)) return o;
+      && o.fillAlpha === s.fillAlpha && o.strokeAlpha === s.strokeAlpha && o.blend === s.blend && o.mask === s.mask && sameRule(o.under, s.under) && sameRule(o.strike, s.strike) && sameTwins(o.twins, s.twins) && o.wish === s.wish) return o;
   }
   const n = { ...s };
   list.push(n);
   return n;
 }
+
+/** A colour, 0xRRGGBB, as paint. */
+export function paintOf(rgb: number): Paint {
+  let p = paints.get(rgb);
+  if (!p) paints.set(rgb, p = { space: Name.of('DeviceRGB'), v: [rgb >> 16, (rgb >> 8) & 255, rgb & 255].map((x) => Math.round((x / 255) * 10000) / 10000), pattern: null, rgb });
+  return p;
+}
+const paints = new Map<number, Paint>();
 
 /** How tall letters look, whatever units the font uses. */
 export const looks = (s: Style): number => s.size * s.font.em;

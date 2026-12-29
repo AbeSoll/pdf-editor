@@ -190,6 +190,7 @@ function segments(recs: Rec[], walls: VLine[]): Seg[] {
   }
   // Raised and lowered text joins the line it belongs to.
   const segs = lines.filter((l) => l.some((r) => !r.blank)).map((l) => measure(l));
+  for (const s of segs) level(s);
   segs.sort((a, b) => b.h - a.h);
   const gone = new Set<Seg>();
   for (const small of [...segs].reverse()) {
@@ -221,6 +222,11 @@ function segments(recs: Rec[], walls: VLine[]): Seg[] {
     s.before = row.filter((o) => o.u1 <= s.u0 + 0.1 * s.h).sort((a, b) => b.u1 - a.u1)[0] ?? null;
   }
   return out;
+}
+
+/** Letters that stand a little above or below their line keep that distance. */
+function level(s: Seg): void {
+  for (const r of s.recs) { const rise = r.v - s.v; if (Math.abs(rise) > 0.004 * s.h && Math.abs(rise - r.style.rise) > 0.02) r.style = style({ ...r.style, rise }); }
 }
 
 /** Room between the letters of a line and a small piece that may sit in a hole of it. */

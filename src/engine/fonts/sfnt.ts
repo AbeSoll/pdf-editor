@@ -44,6 +44,26 @@ export class Sfnt {
     return h > 0.3 ? h : 0.7;
   }
   get italicAngle(): number { const t = this.tables.get('post'); return t && t.length >= 8 ? this.v.getInt32(t.at + 4) / 65536 : 0; }
+  /** Room taken by the largest letters, for a font size of 1: left, bottom, right, top. */
+  get box(): number[] { const t = this.tables.get('head'); return t && t.length >= 44 ? [36, 38, 40, 42].map((o) => this.v.getInt16(t.at + o) / this.unitsPerEm) : [0, -0.2, 1, 0.9]; }
+  /** The names of the font. */
+  title(): { family: string; style: string; full: string; post: string } {
+    const t = this.tables.get('name'), got = new Map<number, string>();
+    if (t && t.length > 6) {
+      const n = this.v.getUint16(t.at + 2), base = t.at + this.v.getUint16(t.at + 4);
+      for (let i = 0; i < n; i++) {
+        const p = t.at + 6 + i * 12;
+        if (p + 12 > this.b.length) break;
+        const platform = this.v.getUint16(p), lang = this.v.getUint16(p + 4), id = this.v.getUint16(p + 6), len = this.v.getUint16(p + 8), at = base + this.v.getUint16(p + 10);
+        if (at + len > this.b.length || (platform === 3 && lang !== 0x409 && got.has(id))) continue;
+        const raw = this.b.subarray(at, at + len);
+        const text = platform === 1 ? String.fromCharCode(...raw) : Array.from({ length: len >> 1 }, (_, k) => String.fromCharCode((raw[k * 2] << 8) | raw[k * 2 + 1])).join('');
+        if (platform === 3 || !got.has(id)) got.set(id, text);
+      }
+    }
+    const family = got.get(16) ?? got.get(1) ?? 'Font', style = got.get(17) ?? got.get(2) ?? 'Regular';
+    return { family, style, full: got.get(4) ?? `${family} ${style}`, post: (got.get(6) ?? `${family}-${style}`).replace(/[^\w-]/g, '') || 'Font' };
+  }
   /** What the font maker allows: 2 means the font may not be put into documents. */
   get embeddingRights(): number { const t = this.tables.get('OS/2'); return t && t.length >= 10 ? this.v.getUint16(t.at + 8) & 0xf : 0; }
 

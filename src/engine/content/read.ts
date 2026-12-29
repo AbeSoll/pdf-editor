@@ -3,7 +3,7 @@
 import { decodeStream } from '../core/filters.ts';
 import { concat, decodeText } from '../core/bytes.ts';
 import { EOF, isSpace, Lexer } from '../core/lexer.ts';
-import { boxOf, growth, ID, isEmpty, join, meet, mul, normal, tx, ty, type Box, type Mat } from '../core/matrix.ts';
+import { boxOf, growth, ID, invert, isEmpty, join, meet, mul, normal, tx, ty, type Box, type Mat } from '../core/matrix.ts';
 import { asArray, asDict, asName, asNum, asNums, asStream, Dict, Keyword, Name, PdfString, Ref, resolve, Stream, type Obj, type Resolver } from '../core/objects.ts';
 import { plainText } from '../fonts/names.ts';
 import { loadFont, PdfFont } from '../fonts/pdffont.ts';
@@ -22,7 +22,7 @@ export interface Paint {
 export interface Clip {
   parent: Clip | null;
   part: Part;
-  /** Bytes of the instructions that make the outline, or null when text was used as the outline. */
+  /** Bytes of the instructions that make the outline. Both 0 when "rule" holds the outline as well. */
   start: number;
   end: number;
   rule: string;
@@ -31,6 +31,8 @@ export interface Clip {
   own: Box;
   box: Box;
   text: boolean;
+  /** An upright rectangle: then "own" tells everything about it. */
+  rect: boolean;
 }
 
 export interface GState {
@@ -47,6 +49,8 @@ export interface GState {
   strokeAlpha: number;
   blend: Obj;
   mask: Obj;
+  /** The transform that was in force when the mask was set: the mask stays there. */
+  maskAt: Mat;
   font: PdfFont | null;
   /** The font as listed in the resources. */
   fontObj: Obj;
@@ -84,6 +88,10 @@ export interface Part {
   /** "Q"s without a "q", and "q"s without a "Q". */
   extra: [number, number][];
   missing: number;
+  /** Painted as one picture before it lands on the page: see-through settings start afresh inside. */
+  group: boolean;
+  /** Its paper size, in its own coordinates. */
+  paper: Box | null;
 }
 
 export interface Mark {
@@ -151,9 +159,12 @@ export interface Path extends Item {
   op: string;
   fill: boolean;
   stroke: boolean;
-  /** Also used as a clipping outline. */
+  /** Also used as a clipping outline, and the state after that. */
   clips: string;
+  after: GState | null;
   box: Box;
+  /** The whole shape, hidden parts included. */
+  full: Box;
   /** Set when the outline is one upright rectangle. */
   rect: Box | null;
   /** The outline as lines, for finding out what is under the mouse. Empty when very long. */
@@ -163,6 +174,10 @@ export interface Path extends Item {
 export interface Shade extends Item { kind: 'shade'; obj: Obj; box: Box }
 
 export type PageItem = Show | Image | Path | Shade;
+
+/** A nested drawing, handled as one thing. */
+export interface Form extends Item { kind: 'form'; inner: Part; box: Box; full: Box }
+export type Movable = Image | Path | Shade | Form;
 
 export interface PageContent {
   parts: Part[];
@@ -175,7 +190,7 @@ const GRAY = Name.of('DeviceGray'), RGB = Name.of('DeviceRGB'), CMYK = Name.of('
 export const BLACK: Paint = { space: GRAY, v: [0], pattern: null, rgb: 0 };
 export const FIRST_STATE: GState = {
   ctm: ID, fill: BLACK, stroke: BLACK, clip: null, lineWidth: 1, cap: 0, join: 0, miter: 10, dash: [[], 0],
-  fillAlpha: 1, strokeAlpha: 1, blend: null, mask: null,
+  fillAlpha: 1, strokeAlpha: 1, blend: null, mask: null, maskAt: ID,
   font: null, fontObj: null, size: 0, charSpace: 0, wordSpace: 0, stretch: 1, leading: 0, rise: 0, mode: 0,
 };
 const EVERYWHERE: Box = [-1e9, -1e9, 1e9, 1e9];
@@ -193,7 +208,7 @@ export function pageData(r: Resolver, page: Dict): Uint8Array {
 
 export function readContent(r: Resolver, page: Dict, visible: (oc: Obj | undefined) => boolean): PageContent {
   const out: PageContent = { parts: [], items: [], cut: false };
-  new Reader(r, out, visible).part(pageData(r, page), asDict(r, page.get('Resources')) ?? new Dict(), FIRST_STATE, null, null, false, []);
+  new Reader(r, out, visible).part(pageData(r, page), asDict(r, page.get('Resources')) ?? new Dict(), FIRST_STATE, null, null, false, [], false, null);
   return out;
 }
 
@@ -203,9 +218,9 @@ class Reader {
   private readonly visible: (oc: Obj | undefined) => boolean;
   constructor(r: Resolver, out: PageContent, visible: (oc: Obj | undefined) => boolean) { this.r = r; this.out = out; this.visible = visible; }
 
-  part(data: Uint8Array, resources: Dict, start: GState, from: Part['from'], outerMark: Mark | null, outerHidden: boolean, inside: number[]): Part {
+  part(data: Uint8Array, resources: Dict, start: GState, from: Part['from'], outerMark: Mark | null, outerHidden: boolean, inside: number[], group: boolean, paper: Box | null): Part {
     const { r, out } = this;
-    const part = { index: out.parts.length, data, resources, from, start, finish: start, extra: [], missing: 0 } as unknown as Part;
+    const part = { index: out.parts.length, data, resources, from, start, finish: start, extra: [], missing: 0, group, paper } as unknown as Part;
     out.parts.push(part);
     part.root = { part, parent: null, start: 0, end: data.length, closed: true, outside: start };
     const found = (category: string, name: string): Obj | undefined => asDict(r, resources.get(category))?.get(name);
@@ -231,6 +246,15 @@ class Reader {
     };
     const begin = (at: number): void => { if (from0 < 0) { from0 = at; box = null; lines = []; current = []; points = 0; clipRule = ''; rects = 0; segments = 0; rectBox = null; } };
     const move = (x: number, y: number): void => { if (current.length > 2) lines.push(current); current = []; point(x, y); sx = x; sy = y; };
+    /** Readers place an outline where the paper is when it gets painted, not when it was begun. */
+    const follow = (old: Mat): void => {
+      const inv = from0 < 0 || old === s.ctm ? null : invert(old);
+      if (!inv) return;
+      const t = mul(inv, s.ctm);
+      for (const l of [...lines, current]) for (let i = 0; i < l.length; i += 2) { const x = l[i], y = l[i + 1]; l[i] = tx(t, x, y); l[i + 1] = ty(t, x, y); }
+      if (box) box = boxOf(t, box);
+      if (rectBox) rectBox = t[1] === 0 && t[2] === 0 ? normal(boxOf(t, rectBox)) : null;
+    };
     const curve = (a: number, b: number, c: number, d: number, e: number, f: number): void => {
       const x0 = px, y0 = py;
       for (let i = 1; i <= 8; i++) { const t = i / 8, u = 1 - t; point(u * u * u * x0 + 3 * u * u * t * a + 3 * u * t * t * c + t * t * t * e, u * u * u * y0 + 3 * u * u * t * b + 3 * u * t * t * d + t * t * t * f); }
@@ -241,18 +265,21 @@ class Reader {
         if (close) point(sx, sy);
         if (current.length > 2) lines.push(current);
         const b = box;
+        let item: Path | null = null;
+        const straight = rects === 1 && segments === 0 ? rectBox : lines.length === 1 ? asRect(lines[0]) : null;
         if (b && (fill || stroke)) {
           const w = stroke ? (Math.max(s.lineWidth, 0) * growth(s.ctm)) / 2 : 0;
           const grown: Box = [b[0] - w, b[1] - w, b[2] + w, b[3] + w];
           const seen = s.clip ? meet(grown, s.clip.box) : grown;
-          if (seen[2] >= seen[0] && seen[3] >= seen[1]) this.add({
-            kind: 'path', part, level, start: from0, outlineEnd: to0, end, op, fill, stroke, clips: clipRule, state: snap(), mark, hidden,
-            box: seen, rect: rects === 1 && segments === 0 ? rectBox : lines.length === 1 ? asRect(lines[0]) : null, lines: points <= MAX_POINTS ? lines : [],
+          if (seen[2] >= seen[0] && seen[3] >= seen[1]) this.add(item = {
+            kind: 'path', part, level, start: from0, outlineEnd: to0, end, op, fill, stroke, clips: clipRule, after: null, state: snap(), mark, hidden,
+            box: seen, full: grown, rect: straight, lines: points <= MAX_POINTS ? lines : [],
           });
         }
         if (clipRule) {
           const own = b ?? [0, 0, 0, 0], before = s.clip;
-          edit().clip = { parent: before, part, start: from0, end: to0, rule: clipRule, ctm: s.ctm, own, box: before ? meet(own, before.box) : own, text: false };
+          edit().clip = { parent: before, part, start: from0, end: to0, rule: clipRule, ctm: s.ctm, own, box: before ? meet(own, before.box) : own, text: false, rect: !!straight || !b };
+          if (item) (item as Path).after = snap();
         }
       }
       from0 = -1;
@@ -353,16 +380,18 @@ class Reader {
         case 'BT': text = { part, level, start: at, end: data.length, after: s, mark }; tm = line = ID; clipLetters = null; break;
         case 'ET': {
           if (text) { text.end = end; text.after = snap(); text = null; }
-          if (clipLetters) { const before = s.clip; edit().clip = { parent: before, part, start: 0, end: 0, rule: 'W', ctm: ID, own: clipLetters, box: before ? meet(clipLetters, before.box) : clipLetters, text: true }; clipLetters = null; }
+          if (clipLetters) { const before = s.clip; edit().clip = { parent: before, part, start: 0, end: 0, rule: 'W', ctm: ID, own: clipLetters, box: before ? meet(clipLetters, before.box) : clipLetters, text: true, rect: false }; clipLetters = null; }
           break;
         }
         // State
         case 'q': level = { part, parent: level, start: at, end: data.length, closed: false, outside: snap() }; break;
-        case 'Q':
-          if (level.parent) { s = level.outside; shared = true; level.end = end; level.closed = true; level = level.parent; }
+        case 'Q': {
+          const old = s.ctm;
+          if (level.parent) { s = level.outside; shared = true; level.end = end; level.closed = true; level = level.parent; follow(old); }
           else part.extra.push([at, end]);
           break;
-        case 'cm': edit().ctm = mul([n(6), n(5), n(4), n(3), n(2), n(1)], s.ctm); break;
+        }
+        case 'cm': { const old = s.ctm; edit().ctm = mul([n(6), n(5), n(4), n(3), n(2), n(1)], s.ctm); follow(old); break; }
         case 'w': edit().lineWidth = n(1); break;
         case 'J': edit().cap = n(1); break;
         case 'j': edit().join = n(1); break;
@@ -376,7 +405,7 @@ class Reader {
             if (k === 'ca') e.fillAlpha = asNum(r, x, 1);
             else if (k === 'CA') e.strokeAlpha = asNum(r, x, 1);
             else if (k === 'BM') { const b = asArray(r, x)?.[0] ?? resolve(r, x); e.blend = b instanceof Name && (b.name === 'Normal' || b.name === 'Compatible') ? null : b; }
-            else if (k === 'SMask') e.mask = resolve(r, x) instanceof Dict ? x : null;
+            else if (k === 'SMask') { e.mask = resolve(r, x) instanceof Dict ? x : null; e.maskAt = e.ctm; }
             else if (k === 'LW') e.lineWidth = asNum(r, x, 1);
             else if (k === 'LC') e.cap = asNum(r, x, 0);
             else if (k === 'LJ') e.join = asNum(r, x, 0);
@@ -416,8 +445,10 @@ class Reader {
             const m = (asNums(r, x.dict.get('Matrix'), 6) as Mat | null) ?? ID, ctm = mul(m, s.ctm);
             const bbox = asNums(r, x.dict.get('BBox'), 4), own = bbox ? boxOf(ctm, normal(bbox as unknown as Box)) : EVERYWHERE;
             const state = snap();
-            const clip: Clip = { parent: state.clip, part, start: 0, end: 0, rule: 'BBox', ctm, own, box: state.clip ? meet(own, state.clip.box) : own, text: false };
-            this.part(decodeStream(r, x).data, asDict(r, x.dict.get('Resources')) ?? resources, { ...state, ctm, clip }, { part, start: at, end, name, num, level, state }, mark, off, num ? [...inside, num] : inside);
+            const clip: Clip = { parent: state.clip, part, start: 0, end: 0, rule: bbox ? `${bbox[0]} ${bbox[1]} ${bbox[2] - bbox[0]} ${bbox[3] - bbox[1]} re W` : '', ctm, own, box: state.clip ? meet(own, state.clip.box) : own, text: false, rect: !bbox || (ctm[1] === 0 && ctm[2] === 0) || (ctm[0] === 0 && ctm[3] === 0) };
+            const group = asName(r, asDict(r, x.dict.get('Group'))?.get('S')) === 'Transparency';
+            const start: GState = group ? { ...state, ctm, clip, fillAlpha: 1, strokeAlpha: 1, blend: null, mask: null } : { ...state, ctm, clip };
+            this.part(decodeStream(r, x).data, asDict(r, x.dict.get('Resources')) ?? resources, start, { part, start: at, end, name, num, level, state }, mark, off, num ? [...inside, num] : inside, group, bbox ? normal(bbox as unknown as Box) : null);
           } else if (sub === 'Image' || x.dict.has('Width')) this.image(part, level, at, end, snap(), mark, off, ref!, x.dict);
           break;
         }
@@ -502,7 +533,7 @@ const SHORT_VALUES: Record<string, string> = {
 };
 
 /** Reads a picture that is written straight into the instructions, and moves past it. */
-function inlineImage(lx: Lexer, r: Resolver, resources: Dict): Dict {
+export function inlineImage(lx: Lexer, r: Resolver, resources: Dict): Dict {
   const d = new Dict(), b = lx.b;
   for (;;) {
     const k = lx.next();
@@ -538,18 +569,31 @@ function inlineImage(lx: Lexer, r: Resolver, resources: Dict): Dict {
   return d;
 }
 
-/** Which layers are switched on. */
+/** Which layers are switched on. Follows the same rules as the part that draws the page. */
 export function layers(r: Resolver, catalog: Dict): (oc: Obj | undefined) => boolean {
   const props = asDict(r, catalog.get('OCProperties')), d = asDict(r, props?.get('D'));
   if (!props) return () => true;
   const numbers = (o: Obj | undefined): Set<number> => new Set((asArray(r, o) ?? []).filter((x): x is Ref => x instanceof Ref).map((x) => x.num));
   const base = asName(r, d?.get('BaseState')) !== 'OFF', on = numbers(d?.get('ON')), off = numbers(d?.get('OFF'));
-  const group = (o: Obj): boolean => (o instanceof Ref ? (base ? !off.has(o.num) : on.has(o.num)) : true);
+  const group = (o: Obj): boolean => {
+    const view = asDict(r, asDict(r, asDict(r, o)?.get('Usage'))?.get('View'))?.get('ViewState');
+    if (view !== undefined) return asName(r, view) !== 'OFF';
+    return o instanceof Ref ? !off.has(o.num) && (base || on.has(o.num)) : true;
+  };
+  const rule = (o: Obj, depth: number): boolean => { // "all of", "any of", "not"
+    const a = asArray(r, o);
+    if (!a) return group(o);
+    const op = asName(r, a[0]), rest = a.slice(1);
+    if (depth > 20) return false;
+    if (op === 'Not') return !rule(rest[0] ?? null, depth + 1);
+    return op === 'Or' ? rest.some((x) => rule(x, depth + 1)) : rest.every((x) => rule(x, depth + 1));
+  };
   return (oc) => {
     const x = asDict(r, oc);
     if (!x) return true;
     if (asName(r, x.get('Type')) !== 'OCMD') return group(oc as Obj);
-    const list = asArray(r, x.get('OCGs')) ?? (x.get('OCGs') instanceof Ref ? [x.get('OCGs')!] : []);
+    if (asArray(r, x.get('VE'))) return rule(x.get('VE')!, 0);
+    const list = (asArray(r, x.get('OCGs')) ?? (x.get('OCGs') instanceof Ref ? [x.get('OCGs')!] : [])).filter((o) => asDict(r, o));
     if (!list.length) return true;
     const p = asName(r, x.get('P')) ?? 'AnyOn', states = list.map(group);
     return p === 'AllOn' ? states.every(Boolean) : p === 'AnyOff' ? states.some((v) => !v) : p === 'AllOff' ? states.every((v) => !v) : states.some(Boolean);

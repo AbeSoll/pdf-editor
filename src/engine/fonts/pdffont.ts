@@ -166,7 +166,11 @@ export class PdfFont {
   /** The text a code stands for. '' when nobody knows. */
   text(code: number, len = this.type0 ? 2 : 1): string {
     let t = this.texts.get(code);
-    if (t === undefined) this.texts.set(code, t = plainText(this.findText(code, len)).replace(/[\0-\x1f]/g, ''));
+    if (t === undefined) {
+      t = plainText(this.findText(code, len)).replace(/[\0-\x1f]/g, '');
+      if (t && !t.trim() && this.draws(code)) t = ''; // called a blank, but it is a symbol
+      this.texts.set(code, t);
+    }
     return t;
   }
   private readonly texts = new Map<number, string>();
@@ -265,6 +269,11 @@ export class PdfFont {
   }
 
   /** True when the letter is certainly just empty room. */
+  /** True when the letter certainly puts something on the paper. */
+  private draws(code: number): boolean {
+    const p = this.embedded && !this.type3 ? this.program() : null, g = p ? this.gid(code) : -1;
+    return !!p && g > 0 && g < p.glyphCount && p.draws(g);
+  }
   isEmpty(code: number): boolean {
     const p = this.embedded && !this.type3 ? this.program() : null, g = p ? this.gid(code) : -1;
     return !!p && g > 0 && g < p.glyphCount && !p.draws(g);

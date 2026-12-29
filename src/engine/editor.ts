@@ -39,7 +39,7 @@ export interface DocInfo {
   at: number | null;
 }
 export interface Opened { ok: true; info: DocInfo; warnings: Warning[]; readOnly: boolean }
-export type Warning = 'signed' | 'locked' | 'xfa' | 'repaired';
+export type Warning = 'signed' | 'locked' | 'password' | 'xfa' | 'repaired';
 export type OpenAnswer = Opened | { ok: false; reason: 'password' | 'unsupported' | 'damaged' };
 
 /** Something that can be picked up on a page. */
@@ -144,6 +144,7 @@ export class Editor {
     this.original = r.doc; this.opened = doc;
     this.readOnly = !r.doc.mayChange;
     if (this.readOnly) warnings.push('locked');
+    if (password && r.doc.encrypted) warnings.push('password');
     this.shelf = new FontShelf(() => doc.newNum());
     this.typist = new Typist(doc, this.library, this.shelf);
     this.saved = doc.state;

@@ -35,7 +35,7 @@ Build it once (see below). You then have one file, `dist/PDF-editor.html`. Doubl
 - **Arabic and Hebrew** letters cannot be typed yet. Words that are already there stay as they are.
 - **Notes and links** that are already in a file are kept, but you cannot change them yet.
 - **Digital signatures** are no longer valid once a file is changed. That is their purpose. The editor tells you when a file has one.
-- **Files with a password** can be opened with that password, but the saved copy has no password.
+- **Files with a password** can be opened with that password, but the saved copy has no password. The editor tells you.
 - **Very old Adobe forms** ("XFA") only show correctly in Adobe Reader.
 
 ## For developers

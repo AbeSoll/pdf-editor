@@ -59,6 +59,7 @@ function Strips() {
       {practice && <div className="strip"><p><b>This is a practice page.</b> Try anything: click the words, drag the picture.</p><button type="button" className="btn wide strong" onClick={() => void chooseFile()}>Open your own PDF</button></div>}
       {warnings.includes('signed') && <div className="strip"><p>This file has a digital signature. If you change the file, that signature is no longer valid.</p><Tool icon={<X size={18} />} label="Hide this message" onClick={() => clear('signed')} /></div>}
       {warnings.includes('locked') && <div className="strip"><p>The maker of this file locked it against changes.</p><button type="button" className="btn wide" onClick={() => set({ dialog: 'unlock' })}>Unlock with a password</button></div>}
+      {warnings.includes('password') && !warnings.includes('locked') && <div className="strip"><p>This file has a password. The copy you save will not have one.</p><Tool icon={<X size={18} />} label="Hide this message" onClick={() => clear('password')} /></div>}
       {warnings.includes('xfa') && <div className="strip"><p>This is a special kind of form that only Adobe Reader can show correctly.</p><Tool icon={<X size={18} />} label="Hide this message" onClick={() => clear('xfa')} /></div>}
     </>
   );

@@ -134,7 +134,7 @@ export async function openBytes(name: string, bytes: Uint8Array, password = '', 
 export async function tryPassword(password: string): Promise<boolean> { return waitingFile ? openBytes(waitingFile.name, waitingFile.bytes, password) : false; }
 export async function unlock(password: string): Promise<boolean> {
   const ok = await run('Unlocking', () => ask('unlock', password));
-  if (ok) set((s) => ({ readOnly: false, dialog: null, warnings: s.warnings.filter((w) => w !== 'locked') }));
+  if (ok) set((s) => ({ readOnly: false, dialog: null, warnings: [...s.warnings.filter((w) => w !== 'locked' && w !== 'password'), 'password'] }));
   return !!ok;
 }
 

@@ -1,0 +1,121 @@
+// Writes a block of text as page instructions, and reads its own notes back later.
+import { matText, samePaint, type PageEdit, type Place } from '../content/patch.ts';
+import { boxOf, growth, ID, invert, mul, type Box, type Mat } from '../core/matrix.ts';
+import { num, stringText } from '../core/writer.ts';
+import { layOut, type Flow, type LaidLine, type Layout } from './flow.ts';
+import { frameMat, isBlank, noteOf, TEXT_MARK, type Cell, type Frame, type Rule, type Style, type TextBlock } from './model.ts';
+
+/** Area of a laid-out block on the page. */
+export const areaOf = (f: Frame, l: Layout): Box => boxOf(frameMat(f), [l.u0, l.bottom, l.u1, l.top]);
+
+const LETTERS: Record<string, string> = { left: 'L', center: 'C', right: 'R', justify: 'J' };
+
+export function emitText(edit: PageEdit, p: Place, frame: Frame, f: Flow, lay: Layout): string {
+  const back = invert(p.state.ctm) ?? ID, toContent = mul(frameMat(frame), back);
+  const o = p.state;
+  let out = '', last: Style | null = null, size = -1, font: unknown = null;
+  if (o.charSpace) out += '0 Tc ';
+  if (o.wordSpace) out += '0 Tw ';
+  if (o.stretch !== 1) out += '100 Tz ';
+  if (o.rise) out += '0 Ts ';
+  let mode = o.mode, fill = o.fill, stroke = o.stroke;
+  let look = edit.look(p, p.state);
+
+  const run = (cells: Cell[], u: number[], v: number, s: Style): void => {
+    const draw = (du: number, dv: number): void => {
+      const wide = s.size * s.stretch, m: Mat = [s.stretch, 0, s.skew, 1, u[0] + du, v + s.rise + dv];
+      out += `${matText(mul(m, toContent))} Tm [`;
+      let pen = u[0], bytes: number[] = [];
+      cells.forEach((c, i) => {
+        const n = -((u[i] - pen) / wide) * 1000;
+        if (Math.abs(n) > 0.4) {
+          const t = num(n, 2);
+          if (bytes.length) { out += stringText(Uint8Array.from(bytes)); bytes = []; }
+          out += t;
+          pen -= (Number(t) / 1000) * wide;
+        }
+        for (const b of c.code!) bytes.push(b);
+        pen += widthOf(c) * wide;
+      });
+      out += `${stringText(Uint8Array.from(bytes))}] TJ\n`;
+    };
+    if (s !== last) {
+      if (s.fontObj !== font || s.size !== size) { out += `${edit.name(p.part, 'Font', s.fontObj ?? s.font.dict)} ${num(s.size, 4)} Tf `; font = s.fontObj; size = s.size; }
+      if (s.mode !== mode) { out += `${s.mode} Tr `; mode = s.mode; }
+      const g = edit.look(p, s);
+      if (g !== look) { out += g || edit.look({ ...p, state: { ...p.state, fillAlpha: -1 } }, p.state); look = g; }
+      if (s.mode === 1 || s.mode === 2) {
+        if (!samePaint(stroke, s.stroke)) { out += edit.paint(p.part, s.stroke, true); stroke = s.stroke; }
+        out += `${num(s.outline * growth(back), 4)} w `;
+      }
+      last = s;
+    }
+    for (const t of s.twins ?? []) { if (!samePaint(fill, t.fill)) { out += edit.paint(p.part, t.fill, false); fill = t.fill; } draw(t.du, t.dv); }
+    if (!samePaint(fill, s.fill)) { out += edit.paint(p.part, s.fill, false); fill = s.fill; }
+    draw(0, 0);
+  };
+
+  const bars: { u0: number; u1: number; v: number; rule: Rule }[] = [], counts: number[] = [];
+  for (const l of lay.lines) {
+    let cells: Cell[] = [], us: number[] = [], count = 0;
+    const flush = (): void => { if (cells.length) run(cells, us, l.v, cells[0].style); cells = []; us = []; };
+    for (let i = l.from; i < l.to; i++) {
+      const c = f.cells[i];
+      if (!shows(f, l, i)) continue;
+      if (c.code) {
+        if (cells.length && c.style !== cells[0].style) flush();
+        cells.push(c); us.push(l.u[i - l.from]);
+        count++;
+      }
+    }
+    flush();
+    counts.push(count);
+    for (const kind of ['under', 'strike'] as const) lineBars(f, l, kind, bars);
+  }
+  let text = `BT\n${out}ET`;
+  if (bars.length) {
+    text += `\n${matText(toContent)} cm\n`;
+    let paint: unknown = null;
+    for (const b of bars) {
+      if (b.rule.paint !== paint) { text += edit.paint(p.part, b.rule.paint, false); paint = b.rule.paint; }
+      text += `${num(b.u0, 4)} ${num(b.v + b.rule.dv - b.rule.thick / 2, 4)} ${num(b.u1 - b.u0, 4)} ${num(b.rule.thick, 4)} re f\n`;
+    }
+  }
+  // Notes for later edits: what belongs together and where lines may wrap.
+  const paras: number[] = [];
+  for (const c of f.cells) if (c.t === '\n') paras.push(c.para?.first ?? 0, c.para?.left ?? 0);
+  paras.push(f.para.first, f.para.left);
+  const n = (v: number[]): string => v.map((x) => num(x, 3)).join(' ');
+  const twins = f.cells.some((c) => c.style.twins);
+  const notes = twins ? '' : `<</A /${LETTERS[f.align]} /E [${n([f.left, f.right ?? -1e6, f.axis])}] /D ${num(f.lead, 4)} /N [${counts.join(' ')}] /S [${lay.lines.map((l) => (l.soft ? 1 : 0)).join(' ')}] /V [${n(lay.lines.map((l) => l.v))}] /P [${n(paras)}] /F [${n([frame.c, frame.s, frame.flip])}]>>`;
+  return `/${TEXT_MARK} ${notes ? `${notes} BDC` : 'BMC'}\nq ${text}\nQ EMC`;
+}
+
+/** Hyphens of split words are only drawn at the end of a line. */
+const shows = (f: Flow, l: LaidLine, i: number): boolean => !(f.cells[i].split && !(l.soft && i === l.to - 1));
+const widthOf = (c: Cell): number => c.style.font.width(codeNumber(c.code!));
+const codeNumber = (b: Uint8Array): number => { let v = 0; for (const x of b) v = v * 256 + x; return v; };
+
+function lineBars(f: Flow, l: LaidLine, kind: 'under' | 'strike', out: { u0: number; u1: number; v: number; rule: Rule }[]): void {
+  let cur: (typeof out)[number] | null = null, last = l.to;
+  while (!l.kept && last > l.from && isBlank(f.cells[last - 1])) last--; // blanks at the end of a line are not underlined
+  for (let i = l.from; i < last; i++) {
+    const c = f.cells[i], rule = c.style[kind], u0 = l.u[i - l.from], u1 = i + 1 < l.to ? l.u[i + 1 - l.from] : u0 + c.w - c.style.space;
+    if (!rule || !shows(f, l, i)) { cur = null; continue; }
+    if (cur && Math.abs(cur.rule.dv - rule.dv) < 0.05 && cur.rule.paint.rgb === rule.paint.rgb) { cur.u1 = u1; continue; }
+    out.push(cur = { u0, u1, v: l.v, rule });
+  }
+}
+
+/** Replaces a block by its edited version, or removes it. */
+export function replaceText(edit: PageEdit, b: TextBlock, next: Flow | null, frame = b.frame): void {
+  let last = b.glyphs[0].show;
+  for (const g of b.glyphs) if (g.show.part.index > last.part.index || (g.show.part === last.part && g.show.start > last.start)) last = g.show;
+  const note = noteOf(last.mark), own = note && b.glyphs.every((g) => noteOf(g.show.mark) === note) ? note : null;
+  if (own) edit.deleteMark(own);
+  else { edit.removeGlyphs(b.glyphs); for (const r of b.rules) edit.deleteItem(r); }
+  if (!next || !next.cells.some((c) => c.code)) return;
+  const lay = layOut(next), need = areaOf(frame, lay), old = boxOf(frameMat(b.frame), [b.u0, b.bottom, b.u1, b.top]);
+  const p = own ? edit.placeFrom(own.part, last.level.parent!, own.close, last.level.outside, need, old) : edit.placeAfter(last, need, old);
+  edit.insert(p, emitText(edit, p, frame, next, lay));
+}

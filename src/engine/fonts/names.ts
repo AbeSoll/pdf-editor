@@ -37,6 +37,10 @@ function dingbat(c: number): number {
   return 0x2700 + (c < 0x80 ? c - 0x20 : c - 0x40);
 }
 
+/** Joined letters have characters of their own; people type them as separate letters. */
+const JOINED: Record<string, string> = { '\ufb00': 'ff', '\ufb01': 'fi', '\ufb02': 'fl', '\ufb03': 'ffi', '\ufb04': 'ffl', '\ufb05': 'st', '\ufb06': 'st' };
+export const plainText = (s: string): string => (/[\ufb00-\ufb06]/.test(s) ? s.replace(/[\ufb00-\ufb06]/g, (c) => JOINED[c]) : s);
+
 /** The text a glyph name stands for, or '' when the name says nothing. */
 export function glyphText(name: string): string {
   const map = glyphMap();
@@ -50,7 +54,10 @@ export function glyphText(name: string): string {
   if (m) return m[1].match(/.{4}/g)!.map((h) => String.fromCharCode(parseInt(h, 16))).join('');
   m = /^u([0-9A-Fa-f]{4,6})$/.exec(base);
   if (m) { const c = parseInt(m[1], 16); return c <= 0x10ffff ? String.fromCodePoint(c) : ''; }
-  return '';
+  // Made-up names that still tell the character: G41, c65, 65.
+  m = /^G([0-9A-Fa-f]{2})$|^g([0-9A-Fa-f]{4})$/.exec(base);
+  const code = m ? parseInt(m[1] ?? m[2], 16) : /^[cC]?\d{2,3}$/.test(base) ? Number(base.replace(/\D/, '')) : 0;
+  return code >= 32 && code < 127 ? String.fromCharCode(code) : '';
 }
 
 const names = new Map<string, string>();

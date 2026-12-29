@@ -30,6 +30,8 @@ export class CMap {
   private ranges: [number, number, number][] = [];
   /** Set when the codes themselves are text in this charset (older Chinese, Japanese and Korean files). */
   charset: string | null = null;
+  /** Number of the space character in the big Asian character sets; the other Latin letters follow it. */
+  private latin = 1;
 
   /** Reads one code. */
   read(b: Uint8Array, at: number): { code: number; len: number } {
@@ -50,6 +52,7 @@ export class CMap {
 
   cid(code: number): number {
     if (this.identity) return code;
+    if (this.charset && code >= 32 && code < 127) return code - 32 + this.latin;
     const one = this.single.get(code);
     if (one !== undefined) return one;
     for (const [lo, hi, cid] of this.ranges) if (code >= lo && code <= hi) return cid + code - lo;
@@ -75,6 +78,7 @@ export class CMap {
     m.vertical = /-V$/.test(name);
     if (/^Identity/.test(name)) { m.identity = true; return m; }
     m.spaces = [[2, 0, 0xffff]];
+    m.latin = /HW-/.test(name) ? (/KS/.test(name) ? 8094 : 231) : /^GBK2K|^GBK-|^GB-|^GBpc/.test(name) ? 814 : /^(90ms|83pv|90pv|Add|Ext)-?RKSJ/.test(name) && !/msp/.test(name) ? 231 : /^ETen-|^B5pc|^HKscs/.test(name) ? 13648 : /^KSC-/.test(name) ? 8094 : 1;
     if (/UCS2|UTF16/.test(name)) { m.charset = 'utf-16be'; return m; }
     if (/UTF8/.test(name)) { m.charset = 'utf-8'; m.spaces = [[1, 0, 0x7f], [2, 0xc280, 0xdfbf], [3, 0xe08080, 0xefbfbf]]; return m; }
     const old = OLD_ENCODINGS.find(([test]) => test.test(name));
@@ -97,6 +101,7 @@ export class CMap {
     this.ranges.push(...o.ranges);
     for (const [k, v] of o.single) this.single.set(k, v);
     this.charset = o.charset;
+    this.latin = o.latin;
     if (o.vertical) this.vertical = true;
   }
 

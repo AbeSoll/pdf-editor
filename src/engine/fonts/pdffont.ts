@@ -3,7 +3,7 @@ import { decodeStream } from '../core/filters.ts';
 import { ID, type Mat } from '../core/matrix.ts';
 import { asArray, asDict, asName, asNum, asNums, asStream, Dict, Name, resolve, type Obj, type Resolver } from '../core/objects.ts';
 import { CMap, readToUnicode } from './cmap.ts';
-import { encoding, glyphText, standardFont, standardWidth, type EncodingName, type StandardFont } from './names.ts';
+import { encoding, glyphText, plainText, standardFont, standardWidth, type EncodingName, type StandardFont } from './names.ts';
 import { readProgram, type FontProgram } from './program.ts';
 
 export interface FontStyle {
@@ -106,7 +106,8 @@ export class PdfFont {
     this.style = this.readStyle(flags);
     const box = this.type3 ? asNums(r, dict.get('FontBBox'), 4) : null;
     const tall = box ? Math.abs((box[3] - box[1]) * this.matrix[3]) : 0;
-    this.em = !this.type3 ? 1 : tall > 0 ? tall : Math.max(...this.widths.values(), 0.001) * 1.2;
+    const broad = [...this.widths.values()].filter((w) => w > 0).sort((a, b) => a - b), usual = broad.length ? broad[broad.length >> 1] * 2 : 0;
+    this.em = !this.type3 ? 1 : tall > 0 && (!usual || (tall < 4 * usual && tall > usual / 4)) ? tall : usual || 1;
     const up = asNum(r, this.descriptor?.get('Ascent'), 0) / 1000, down = asNum(r, this.descriptor?.get('Descent'), 0) / 1000;
     this.ascent = up > 0.5 && up < 1.3 ? up : 0.9;
     this.descent = Math.abs(down) > 0.05 && Math.abs(down) < 0.6 ? -Math.abs(down) : -0.22;
@@ -164,20 +165,40 @@ export class PdfFont {
 
   /** The text a code stands for. '' when nobody knows. */
   text(code: number, len = this.type0 ? 2 : 1): string {
+    let t = this.texts.get(code);
+    if (t === undefined) this.texts.set(code, t = plainText(this.findText(code, len)).replace(/[\0-\x1f]/g, ''));
+    return t;
+  }
+  private readonly texts = new Map<number, string>();
+
+  private findText(code: number, len: number): string {
     const t = this.toUnicode?.get(code);
     if (t !== undefined) return t;
     if (this.cmap) {
       const own = this.cmap.text(code, len);
       if (own) return own;
-      return this.fromGlyph(this.gid(code));
+      const g = this.gid(code), found = this.fromGlyph(g);
+      if (found || !this.usualOrder()) return found;
+      return g >= 3 && g <= 97 ? String.fromCharCode(g + 29) : '';
     }
     const name = this.glyphs[code];
     if (name) { const g = glyphText(name); if (g) return g; }
-    if (this.type3) return '';
-    const p = this.embedded ? this.program() : null;
+    const p = this.embedded && !this.type3 ? this.program() : null;
     if (p?.sfnt) { const g = this.fromGlyph(this.gid(code)); if (g) return g; }
     if (code >= 32 && code < 256 && (!this.embedded || p?.kind === 'truetype') && !name) return glyphText(encoding('WinAnsi')[code] ?? '');
-    return '';
+    return code >= 32 && code < 127 ? String.fromCharCode(code) : ''; // a guess, but usually right
+  }
+
+  private usual: boolean | null = null;
+  /** Many fonts keep their glyphs in the same order: space, !, ", # ... The widths show whether this one does. */
+  private usualOrder(): boolean {
+    if (this.usual !== null) return this.usual;
+    const s = this.embedded ? this.program()?.sfnt : undefined;
+    if (!s || !this.cmap?.identity) return (this.usual = false);
+    const w = (c: string): number => { const g = c.charCodeAt(0) - 29; return s.hasOutline(g) ? s.advance(g) : 0; };
+    const digits = [...'0123456789'].map(w).filter(Boolean), order = ['il', 'ftrj', 'aecsz', 'nuhbdpq', 'm'].map((g) => { const l = [...g].map(w).filter(Boolean); return l.length ? l.reduce((a, b) => a + b) / l.length : 0; }).filter(Boolean);
+    const even = digits.length > 1 && Math.max(...digits) - Math.min(...digits) < 2, rising = order.length > 2 && order.every((v, i) => !i || v > order[i - 1]);
+    return (this.usual = (even || digits.length < 2) && (rising || (even && order.length < 3)) && (even || rising));
   }
 
   private backwards: Map<number, string> | null = null;
@@ -241,6 +262,12 @@ export class PdfFont {
     if (!p) return false;
     const g = this.gid(code);
     return g > 0 && p.draws(g);
+  }
+
+  /** True when the letter is certainly just empty room. */
+  isEmpty(code: number): boolean {
+    const p = this.embedded && !this.type3 ? this.program() : null, g = p ? this.gid(code) : -1;
+    return !!p && g > 0 && g < p.glyphCount && !p.draws(g);
   }
 
   /** The bytes that write a character in this font, or null when the font does not contain it. */

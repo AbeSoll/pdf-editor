@@ -108,7 +108,7 @@ export function writePdf(r: Resolver, root: Ref, opt: WriteOptions = {}): Uint8A
   };
   for (const n of nums) {
     const { obj } = found.get(n)!;
-    if (obj instanceof Stream) putStream(n, obj);
+    if (obj instanceof Stream) putStream(n, opt.plain ? obj : pack(obj));
     else if (opt.plain) { where.set(n, [1, at, 0]); put(`${n} 0 obj\n${fixGen(obj)}\nendobj\n`); }
     else small.push({ num: n, text: fixGen(obj) });
   }
@@ -156,6 +156,13 @@ export function writePdf(r: Resolver, root: Ref, opt: WriteOptions = {}): Uint8A
   function trailer(size: number): Dict {
     return Dict.of({ Size: size, Root: new Ref(root.num), Info: opt.info && found.has(opt.info.num) ? new Ref(opt.info.num) : undefined, ID: opt.id });
   }
+}
+
+/** Compresses data that is still loose, except the description other programs like to read. */
+function pack(s: Stream): Stream {
+  if (s.raw.length < 100 || s.dict.has('Filter') || s.dict.get('Type') === Name.of('Metadata')) return s;
+  const z = deflate(s.raw);
+  return z.length < s.raw.length ? new Stream(s.dict.with({ Filter: Name.of('FlateDecode'), DecodeParms: undefined }), z) : s;
 }
 
 /** All objects are written with generation 0, so references must say 0 too. */

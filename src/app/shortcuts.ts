@@ -2,6 +2,7 @@
 import { useEffect } from 'react';
 import { zooming } from './Desk.tsx';
 import { openFind } from './FindBar.tsx';
+import { keys } from './Keys.tsx';
 import { canPaste, chooseFile, copyPicked, deletePages, get, insertPicture, movePicked, pasteText, pasteThings, pick, pickPages, redo, removePicked, save, set, shiftPages, undo } from './store.ts';
 
 const typingIn = (e: Event): boolean => { const t = e.target as HTMLElement; return !!t.closest?.('input:not([type=checkbox]):not([type=color]), textarea, select, [contenteditable]') && !t.classList.contains('keys'); };
@@ -9,7 +10,11 @@ const typingIn = (e: Event): boolean => { const t = e.target as HTMLElement; ret
 export function useShortcuts(): void {
   useEffect(() => {
     const key = (e: KeyboardEvent): void => {
-      const cmd = e.ctrlKey || e.metaKey, s = get(), k = e.key.toLowerCase();
+      const cmd = e.ctrlKey || e.metaKey, s = get(), k = e.key.toLowerCase(), now = document.activeElement;
+      if (s.text && !s.dialog && (!now || now === document.body || now.classList.contains('desk')) && !/^(Shift|Control|Alt|Meta)$/.test(e.key)) {
+        keys.focus(); // the cursor still stands in the text, so the keys belong there
+        if (e.key.length > 1 || (cmd && 'abiu'.includes(k))) { e.preventDefault(); keys.field?.dispatchEvent(new KeyboardEvent('keydown', { key: e.key, ctrlKey: e.ctrlKey, metaKey: e.metaKey, shiftKey: e.shiftKey, altKey: e.altKey, bubbles: true, cancelable: true })); return; }
+      }
       if (cmd && !e.altKey) {
         const go = (f: () => void): void => { e.preventDefault(); f(); };
         if (k === 's') { go(() => void save()); return; }

@@ -3,7 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { PageInfo } from '../engine/editor.ts';
 import { Keys } from './Keys.tsx';
 import { PageView } from './PageView.tsx';
-import { openFile, set, useApp, view } from './store.ts';
+import { endText, openFile, pick, set, useApp, view } from './store.ts';
 
 export interface Spot { page: PageInfo; index: number; x: number; y: number; w: number; h: number }
 const GAP = 24, SIDE = 28;
@@ -116,6 +116,11 @@ export function Desk() {
   return (
     <div
       ref={box} className={`desk${drop ? ' dropping' : ''}`} tabIndex={-1}
+      onClick={(e) => { // beside the pages: done with what was open
+        if (e.target !== e.currentTarget && !(e.target as Element).classList.contains('sheets')) return;
+        const s = useApp.getState();
+        if (s.text) void endText(); else if (s.picked) void pick(0, []);
+      }}
       onScroll={(e) => { setTop(e.currentTarget.scrollTop); setLeft(e.currentTarget.scrollLeft); }}
       onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDrop(true); } }}
       onDragLeave={(e) => { if (e.target === e.currentTarget || !e.currentTarget.contains(e.relatedTarget as Node)) setDrop(false); }}

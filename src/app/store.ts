@@ -156,18 +156,22 @@ export async function save(): Promise<void> {
 // ---- What is on the pages --------------------------------------------------------------------
 
 export const pageOf = (id: number): PageInfo | undefined => get().doc?.pages.find((p) => p.id === id);
-const asked = new Set<number>();
+const asked = new Map<number, Promise<void>>();
 /** Finds out what is on a page, once for every version of it. */
-export async function loadThings(id: number, rev: number): Promise<void> {
-  if (get().things[rev] || asked.has(rev)) return;
-  asked.add(rev);
+export function loadThings(id: number, rev: number): Promise<void> {
+  if (get().things[rev]) return Promise.resolve();
+  let work = asked.get(rev);
+  if (!work) asked.set(rev, work = readThings(id, rev).finally(() => asked.delete(rev)));
+  return work;
+}
+async function readThings(id: number, rev: number): Promise<void> {
   try {
     const gone = (): boolean => pageOf(id)?.rev !== rev, list = await later(5, gone, 'things', id), boxes = await later(5, gone, 'fields', id);
     if (!gone()) set((s) => {
       const live = new Set(s.doc?.pages.map((p) => p.rev)), keep = <T,>(old: Record<number, T>, fresh: T): Record<number, T> => ({ ...Object.fromEntries(Object.entries(old).filter(([k]) => live.has(Number(k)))), [rev]: fresh });
       return { things: keep(s.things, list), fields: keep(s.fields, boxes) };
     });
-  } catch (e) { if (!(e instanceof Skipped)) console.error(e); } finally { asked.delete(rev); }
+  } catch (e) { if (!(e instanceof Skipped)) console.error(e); }
 }
 export const pickedThings = (s: State = get()): ThingView[] => {
   const rev = s.picked && s.doc?.pages.find((p) => p.id === s.picked!.page)?.rev, list = rev ? s.things[rev] : undefined;
@@ -477,8 +481,18 @@ export async function placeSignature(what: number[][] | { text: string; family: 
   await change('Signing', page.id, () => ask('strokes', page.id, what.map((l) => l.map((v, i) => (i % 2 ? y + (v - cy) * k : x + (v - cx) * k))), { color, width: Math.max(0.8, 3.4 * k) }, 'Sign'));
 }
 /** Finishes typing. The text becomes part of the page. */
-export async function endText(keep = true, select = false): Promise<void> {
+export function endText(keep = true, select = false): Promise<void> {
+  return ending = ending.catch(() => undefined).then(() => closeText(keep, select));
+}
+let ending: Promise<void> = Promise.resolve(), busyClosing = false;
+/** True while typed text is being made part of the page. */
+export const closing = (): boolean => busyClosing;
+async function closeText(keep: boolean, select: boolean): Promise<void> {
   if (!get().text) return;
+  busyClosing = true;
+  try { await finishText(keep, select); } finally { busyClosing = false; }
+}
+async function finishText(keep: boolean, select: boolean): Promise<void> {
   while (typing) await typing;
   const t = get().text;
   if (!t) return;

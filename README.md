@@ -31,6 +31,7 @@ Build it once (see below). You then have one file, `dist/PDF-editor.html`. Doubl
 
 ## What it cannot do
 
+- **Text below does not move down by itself.** If a paragraph gets longer, it can run over what stands under it. Drag a box around the lower parts, then drag them down together.
 - **Scanned pages** are photos of paper, so their words are part of the photo. You can erase them and write new ones on top, but you cannot click into them and type.
 - **Arabic and Hebrew** letters cannot be typed yet. Words that are already there stay as they are.
 - **Notes and links** that are already in a file are kept, but you cannot change them yet.

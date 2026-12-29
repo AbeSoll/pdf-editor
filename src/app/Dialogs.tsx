@@ -49,6 +49,7 @@ function Unsaved() {
 
 const HOW: [string, string][] = [
   ['Change words', 'Click the words and type. Press “Done” or click somewhere else when you are finished.'],
+  ['Longer text', 'If your text gets longer, it can run over what stands below. Drag a box around the lower parts, then drag them down together.'],
   ['Move text', 'Click the text, then drag its frame. Pull the bars at the sides to make it wider or narrower.'],
   ['Pictures and shapes', 'Click once to pick it up. Drag to move, pull a corner to resize, pull the round handle to turn it.'],
   ['Forms', 'Boxes that can be filled in are light blue. Click one and type. Press Tab to go to the next one.'],

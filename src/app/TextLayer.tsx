@@ -3,6 +3,7 @@ import { useEffect, useRef, type PointerEvent as Press } from 'react';
 import { drawScale, paint, typed } from './canvas.ts';
 import type { Spot } from './Desk.tsx';
 import { later, Skipped } from './engine.ts';
+import { presses } from './hit.ts';
 import { keys } from './Keys.tsx';
 import { density } from './PageView.tsx';
 import { type, useApp } from './store.ts';
@@ -49,7 +50,7 @@ export function TextLayer({ spot, zoom }: { spot: Spot; zoom: number }) {
     if (e.button !== 0) return;
     e.preventDefault(); e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
-    const [x, y] = place(e), unit = e.detail >= 3 ? 'paragraph' : e.detail === 2 ? 'word' : 'letter';
+    const [x, y] = place(e), n = presses(e), unit = n >= 3 ? 'paragraph' : n === 2 ? 'word' : 'letter';
     drag.current = { kind, x, y, unit };
     if (kind === 'mark') type({ do: 'point', x, y, extend: e.shiftKey, unit });
     keys.focus();

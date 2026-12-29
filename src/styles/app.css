@@ -140,6 +140,8 @@ claude-share:not(:defined) { display: none; }
 .sheet .paper { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 .sheet .sharp, .sheet .words, .sheet .ghost { position: absolute; pointer-events: none; transform-origin: 0 0; }
 .editing, .typing { position: absolute; inset: 0; }
+.typing { pointer-events: none; } /* clicks beside the text go to what lies there */
+.typing .hit, .typing .mover, .typing .side { pointer-events: all; }
 .wait { position: absolute; inset: 0; background: #fff; }
 .marks { position: absolute; inset: 0; overflow: visible; touch-action: pan-x pan-y; }
 .marks.ink { touch-action: none; }

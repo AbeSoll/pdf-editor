@@ -4,9 +4,9 @@ import type { ThingView } from '../engine/editor.ts';
 import { ID, invert, mul, tx, ty, type Mat } from '../engine/core/matrix.ts';
 import { papers } from './canvas.ts';
 import type { Spot } from './Desk.tsx';
-import { boxOfCorners, hitTest, inBox } from './hit.ts';
+import { boxOfCorners, hitTest, inBox, presses } from './hit.ts';
 import { keys } from './Keys.tsx';
-import { endText, get, loadThings, movePicked, pageOf, pick, startText, type, useApp } from './store.ts';
+import { closing, endText, get, loadThings, movePicked, pageOf, pick, startText, type, useApp } from './store.ts';
 
 const NONE: ThingView[] = [];
 const path = (p: readonly number[], z: number): string => { let s = ''; for (let i = 0; i < p.length; i += 2) s += `${i ? 'L' : 'M'}${p[i] * z} ${p[i + 1] * z}`; return `${s}Z`; };
@@ -17,7 +17,9 @@ interface Lasso { x0: number; y0: number; x1: number; y1: number; add: string[] 
 export function EditLayer({ spot, zoom, drawn }: { spot: Spot; zoom: number; drawn: number }) {
   const { page } = spot, things = useApp((s) => s.things[page.rev]) ?? NONE, picked = useApp((s) => (s.picked?.page === page.id ? s.picked.ids : null)), typing = useApp((s) => !!s.text);
   const [mouse, setMouse] = useState<[number, number] | null>(null), [drag, setDrag] = useState<Drag | null>(null), [lasso, setLasso] = useState<Lasso | null>(null), svg = useRef<SVGSVGElement>(null);
-  const live = useRef<Drag | null>(null), press = useRef<{ x: number; y: number; touch: boolean; text: boolean; hit: ThingView | null; id: number } | null>(null), settle = useRef(0);
+  const live = useRef<Drag | null>(null), press = useRef<{ x: number; y: number; touch: boolean; text: boolean; deep: boolean; id: number } | null>(null), settle = useRef(0);
+  /** The button or finger that is down. Getting the page ready can take longer than a quick click. */
+  const held = useRef<{ lifted: boolean; gone: boolean } | null>(null);
   const chosen = useMemo(() => (picked ? things.filter((t) => picked.includes(t.id)) : NONE), [picked, things]);
   const near = (touch: boolean): number => (touch ? 10 : 4) / zoom;
   const place = (e: { clientX: number; clientY: number }): [number, number] => { const r = svg.current!.getBoundingClientRect(); return [(e.clientX - r.left) / zoom, (e.clientY - r.top) / zoom]; };
@@ -33,21 +35,29 @@ export function EditLayer({ spot, zoom, drawn }: { spot: Spot; zoom: number; dra
 
   const down = async (e: Press): Promise<void> => {
     if (e.button !== 0 || settle.current) return;
-    const touch = e.pointerType === 'touch', [x, y] = place(e), svgEl = svg.current!, pointer = e.pointerId, shift = e.shiftKey, deep = e.detail === 2;
-    if (!touch) e.preventDefault();
-    if (typing) { // first finish what was being typed
-      press.current = null;
-      await endText();
-      const now = pageOf(page.id);
-      if (now) await loadThings(page.id, now.rev);
-    }
-    const list = get().things[pageOf(page.id)?.rev ?? 0] ?? NONE, hit = hitTest(list, x, y, near(touch), deep);
-    press.current = { x, y, touch, text: false, hit, id: pointer };
-    if (touch) return; // a finger may want to scroll: decide when it is lifted
+    const touch = e.pointerType === 'touch', [x, y] = place(e), svgEl = svg.current!, pointer = e.pointerId, shift = e.shiftKey, deep = presses(e) > 1;
+    if (touch) { press.current = { x, y, touch, text: false, deep, id: pointer }; return; } // a finger may want to scroll: decide when it is lifted
+    e.preventDefault();
+    press.current = null;
+    const mine = { lifted: false, gone: false };
+    held.current = mine;
+    const hit = ready() ? found(x, y, false, deep) : await foundLater(x, y, false, deep);
+    if (held.current !== mine || mine.gone) return; // clicked again meanwhile
+    if (mine.lifted) { choose(hit, x, y, shift, deep); return; }
+    press.current = { x, y, touch, text: false, deep, id: pointer };
     try { svgEl.setPointerCapture(pointer); } catch { /* the button is already up again */ }
     choose(hit, x, y, shift, deep);
     if (!hit) setLasso({ x0: x, y0: y, x1: x, y1: y, add: shift && get().picked?.page === page.id ? get().picked!.ids : [] });
     else if (hit.kind !== 'text' || !hit.editable) start('move', x, y);
+  };
+  const ready = (): boolean => !get().text && !closing() && !!get().things[pageOf(page.id)?.rev ?? 0];
+  const found = (x: number, y: number, touch: boolean, deep: boolean): ThingView | null => hitTest(get().things[pageOf(page.id)?.rev ?? 0] ?? NONE, x, y, near(touch), deep);
+  /** What lies at a place, once the text that was being typed is part of the page and the page has been read. */
+  const foundLater = async (x: number, y: number, touch: boolean, deep: boolean): Promise<ThingView | null> => {
+    await endText();
+    const now = pageOf(page.id);
+    if (now) await loadThings(page.id, now.rev);
+    return found(x, y, touch, deep);
   };
   const choose = (hit: ThingView | null, x: number, y: number, shift: boolean, deep: boolean): void => {
     const mine = get().picked?.page === page.id ? get().picked!.ids : [];
@@ -60,6 +70,7 @@ export function EditLayer({ spot, zoom, drawn }: { spot: Spot; zoom: number; dra
 
   const move = (e: Press): void => {
     const [x, y] = place(e), p = press.current, d = live.current;
+    if (!e.buttons && p && e.pointerType === 'mouse') { cancel(); return; } // let go outside the window
     if (!e.buttons && !p) { setMouse(e.pointerType === 'touch' ? null : [x, y]); return; }
     if (p?.text) { if (Math.hypot(x - p.x, y - p.y) * zoom > 4) type({ do: 'point', x, y, extend: true, unit: 'letter' }); return; }
     if (d) {
@@ -107,6 +118,7 @@ export function EditLayer({ spot, zoom, drawn }: { spot: Spot; zoom: number; dra
   const up = async (e: Press): Promise<void> => {
     const p = press.current, d = live.current;
     press.current = null; live.current = null;
+    if (held.current) held.current.lifted = true;
     if (d?.moved) {
       settle.current = page.rev;
       const before = page.rev;
@@ -120,9 +132,20 @@ export function EditLayer({ spot, zoom, drawn }: { spot: Spot; zoom: number; dra
       if ((b[2] - b[0] + b[3] - b[1]) * zoom > 8) void pick(page.id, [...new Set([...lasso.add, ...inBox(things, b).map((t) => t.id)])]);
       return;
     }
-    if (p?.touch) { const [x, y] = place(e); if (Math.hypot(x - p.x, y - p.y) * zoom < 10) choose(p.hit, p.x, p.y, false, false); }
+    if (!p?.touch) return;
+    const [x, y] = place(e);
+    if (Math.hypot(x - p.x, y - p.y) * zoom >= 10) return;
+    const words = (t: ThingView | null): boolean => t?.kind === 'text' && t.editable;
+    let hit = found(p.x, p.y, true, p.deep);
+    if (!ready()) {
+      if (words(hit)) { keys.hold = true; keys.focus(); } // so that the keyboard of a phone stays open
+      hit = await foundLater(p.x, p.y, true, p.deep);
+      keys.hold = false;
+      if (!words(hit)) keys.field?.blur();
+    }
+    choose(hit, p.x, p.y, false, p.deep);
   };
-  const cancel = (): void => { press.current = null; live.current = null; setLasso(null); if (!settle.current) setDrag(null); };
+  const cancel = (): void => { if (held.current) held.current.gone = true; press.current = null; live.current = null; setLasso(null); if (!settle.current) setDrag(null); };
   // Moved things stay visible in their new place until the page is drawn again.
   useEffect(() => { if (settle.current && drawn === page.rev && drawn !== settle.current) { settle.current = 0; setDrag(null); } }, [drawn, page.rev]);
   useEffect(() => { if (!settle.current) return; const t = setTimeout(() => { settle.current = 0; setDrag(null); }, 2500); return () => clearTimeout(t); }, [drag, page.rev]);
@@ -144,7 +167,7 @@ export function EditLayer({ spot, zoom, drawn }: { spot: Spot; zoom: number; dra
           e.preventDefault(); e.stopPropagation();
           svg.current!.setPointerCapture(e.pointerId);
           const [x, y] = place(e);
-          press.current = { x, y, touch: false, text: false, hit: null, id: e.pointerId };
+          press.current = { x, y, touch: false, text: false, deep: false, id: e.pointerId };
           start(g, x, y);
         }} onOpen={() => { const one = chosen.length === 1 && chosen[0].editable ? chosen[0] : null; if (one) { const b = boxOfCorners(one.corners); keys.focus(); void startText(page.id, one.id, b[2], b[3]); } }} />}
         {lasso && <rect className="lasso" x={Math.min(lasso.x0, lasso.x1) * z} y={Math.min(lasso.y0, lasso.y1) * z} width={Math.abs(lasso.x1 - lasso.x0) * z} height={Math.abs(lasso.y1 - lasso.y0) * z} />}

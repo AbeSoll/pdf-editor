@@ -51,3 +51,11 @@ export function inBox(list: readonly ThingView[], box: readonly number[]): Thing
     return cx >= box[0] && cx <= box[2] && cy >= box[1] && cy <= box[3];
   });
 }
+
+let last = { t: 0, x: 0, y: 0, n: 0 };
+/** Counts quick presses on one spot. Browsers only do that for clicks, which come too late for dragging. */
+export function presses(e: { timeStamp: number; clientX: number; clientY: number }): number {
+  const again = e.timeStamp - last.t < 450 && Math.hypot(e.clientX - last.x, e.clientY - last.y) < 8;
+  last = { t: e.timeStamp, x: e.clientX, y: e.clientY, n: again ? last.n + 1 : 1 };
+  return last.n;
+}

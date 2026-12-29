@@ -4,14 +4,15 @@ import type { Spot } from './Desk.tsx';
 import { endText, insertPicture, say, styleText, type, useApp } from './store.ts';
 
 const BLANK = '\u200b';
-export const keys: { field: HTMLTextAreaElement | null; focus: () => void } = { field: null, focus: () => { keys.field?.focus({ preventScroll: true }); } };
+/** `hold` keeps it active for a moment while no text is open: on the way from one text to the next. */
+export const keys: { field: HTMLTextAreaElement | null; hold: boolean; focus: () => void } = { field: null, hold: false, focus: () => { keys.field?.focus({ preventScroll: true }); } };
 
 export function Keys({ list }: { list: Spot[] }) {
   const ref = useRef<HTMLTextAreaElement>(null), text = useApp((s) => s.text), zoom = useApp((s) => s.zoom), composing = useRef(false);
   const spot = text && list.find((s) => s.page.id === text.page), at = spot && text ? { left: spot.x + text.caret[0] * zoom, top: spot.y + text.caret[1] * zoom, height: Math.max(12, Math.abs(text.caret[3] - text.caret[1]) * zoom) } : { left: 0, top: 0, height: 12 };
   const open = !!text;
   useEffect(() => { keys.field = ref.current; const f = ref.current!; f.value = BLANK; return () => { keys.field = null; }; }, []);
-  useEffect(() => { if (open) keys.focus(); else if (document.activeElement === ref.current) ref.current?.blur(); composing.current = false; if (ref.current) ref.current.value = BLANK; }, [open]);
+  useEffect(() => { if (open) keys.focus(); else if (!keys.hold && document.activeElement === ref.current) ref.current?.blur(); composing.current = false; if (ref.current) ref.current.value = BLANK; }, [open]);
   const clean = (): void => { const f = ref.current!; f.value = BLANK; f.setSelectionRange(1, 1); };
 
   return (

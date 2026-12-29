@@ -170,7 +170,7 @@ export class TextSession {
     const [from, to] = this.range, look = this.lookAt(from === to ? from : Math.min(from + 1, to));
     const all = this.flow.cells;
     let near: Cell | undefined;
-    for (let d = 0; d < 40 && !near; d++) for (const c of [all[from - d], all[from + d]]) if (c && c.t === ' ' && !c.code && c.w > 0 && c.style === look) { near = c; break; }
+    for (let d = 0; d < 40 && !near; d++) for (const c of [all[from - d], all[from + d]]) if (c && c.t === ' ' && !c.code && c.w > 0 && c.w < 0.6 * looks(look) && c.style === look) { near = c; break; }
     const { cells, missing } = await this.typist.cells(text, look, near);
     this.missing.push(...missing);
     if (!cells.length && from === to) return;

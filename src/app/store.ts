@@ -10,13 +10,15 @@ import { stamp } from './canvas.ts';
 import { ask, later, Skipped } from './engine.ts';
 import { pickFiles, readPicture, saveFile } from './files.ts';
 
-export type Tool = 'edit' | 'text' | 'draw' | 'highlight' | 'shape' | 'erase' | 'fill';
+export type Tool = 'edit' | 'text' | 'draw' | 'highlight' | 'shape' | 'erase';
 export type Dialog = null | 'sign' | 'password' | 'unlock' | 'help' | 'save' | 'replace-file' | 'add-pages';
 export interface Toast { id: number; text: string; bad?: boolean; action?: { label: string; run: () => void } }
 export interface Picked { page: number; ids: string[] }
 interface State {
   doc: DocInfo | null;
   name: string;
+  /** The name of the file as it was opened. */
+  original: string;
   practice: boolean;
   readOnly: boolean;
   warnings: Warning[];
@@ -46,7 +48,7 @@ interface State {
 }
 
 export const useApp = create<State>(() => ({
-  doc: null, name: '', practice: false, readOnly: false, warnings: [], busy: null, dialog: null, toasts: [], tool: 'edit', zoom: 1.3, fit: 'width', current: 0, panel: false, finding: false,
+  doc: null, name: '', original: '', practice: false, readOnly: false, warnings: [], busy: null, dialog: null, toasts: [], tool: 'edit', zoom: 1.3, fit: 'width', current: 0, panel: false, finding: false,
   things: {}, picked: null, text: null, fonts: [],
   look: { family: 'sans', size: 14, color: 0 }, pen: { color: 0x1746a2, width: 2 }, marker: 0xffe45c, shape: { kind: 'rect', color: 0xc8322b, width: 2, fill: null }, signature: null,
 }));
@@ -113,7 +115,7 @@ export async function openBytes(name: string, bytes: Uint8Array, password = '', 
   }
   waitingFile = null;
   set({
-    doc: answer.info, name, practice, readOnly: answer.readOnly, warnings: answer.warnings, dialog: null, tool: 'edit', things: {}, picked: null, text: null, current: 0, fit: 'width', finding: false, fonts: [],
+    doc: answer.info, name, original: name, practice, readOnly: answer.readOnly, warnings: answer.warnings, dialog: null, tool: 'edit', things: {}, picked: null, text: null, current: 0, fit: 'width', finding: false, fonts: [],
     panel: answer.info.pages.length > 1 && window.innerWidth >= 1000,
   });
   if (answer.warnings.includes('repaired')) say('This file had some damage. It was repaired while opening.');
@@ -127,16 +129,19 @@ export async function unlock(password: string): Promise<boolean> {
   return !!ok;
 }
 
-export async function save(name = get().name): Promise<void> {
+/** The name for the saved copy. It never looks like the original, so nothing gets mixed up. */
+export const saveName = (s: State = get()): string => { const n = s.name.replace(/\.pdf$/i, '') || 'document'; return `${n}${s.name === s.original ? ' (edited)' : ''}.pdf`; };
+export async function save(): Promise<void> {
+  if (!get().doc) return;
   await endText();
-  const bytes = await run('Saving', () => ask('save'));
+  const bytes = await run('Saving', () => ask('save')), name = saveName();
   if (!bytes) return;
-  const r = await saveFile(/\.pdf$/i.test(name) ? name : `${name || 'document'}.pdf`, bytes);
+  const r = await saveFile(name, bytes);
   if (r === 'cancelled') return;
   if (r !== 'saved') { say(r.problem, { bad: true }); return; }
   const doc = await ask('markSaved');
   set({ doc, dialog: null });
-  say('Saved. Look in your downloads folder.');
+  say(`Saved as “${name}”. Look in your downloads folder.`);
 }
 
 // ---- What is on the pages --------------------------------------------------------------------

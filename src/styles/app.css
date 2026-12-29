@@ -80,21 +80,23 @@ p, h2, h3, dl, dd, ol, table { margin: 0; padding: 0; }
 .top { grid-area: top; display: flex; align-items: center; gap: 8px; padding: 0 12px; background: var(--panel); min-width: 0; }
 .top .open { font-weight: 600; }
 .name { position: relative; display: flex; align-items: center; flex: 1 1 auto; min-width: 60px; gap: 8px; }
-.name input { width: 100%; max-width: 380px; min-width: 0; height: var(--tap); padding: 0 10px; border: 1px solid transparent; border-radius: 6px; background: transparent; text-overflow: ellipsis; field-sizing: content; }
+.name input { width: auto; max-width: min(380px, 100% - 17px); min-width: 0; height: var(--tap); padding: 0 10px; border: 1px solid transparent; border-radius: 6px; background: transparent; text-overflow: ellipsis; field-sizing: content; }
 .name input:hover { border-color: var(--line); }
 .name input:focus { border-color: var(--mark); outline: 2px solid var(--mark); outline-offset: 0; background: var(--panel); }
 .unsaved { width: 9px; height: 9px; border-radius: 50%; background: var(--pencil); flex: none; }
+claude-share { flex: none; --claude-height: var(--tap); --claude-color: var(--ink); --claude-background: transparent; --claude-radius: 6px; --claude-font-family: 'Atkinson Hyperlegible Next', system-ui, sans-serif; }
+claude-share:not(:defined) { display: none; }
 .save { margin-left: 4px; background: var(--strong); color: var(--on-strong); font-weight: 600; }
 .save:hover:not(:disabled) { background: color-mix(in srgb, var(--strong) 84%, var(--mark)); }
 .save:disabled { background: var(--strong); }
 
-.options { grid-area: options; display: flex; align-items: center; gap: 10px; padding: 0 12px; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; background: var(--panel); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.options { grid-area: options; display: flex; align-items: center; gap: 10px; padding: 0 0 0 12px; min-width: 0; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; background: var(--panel); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
 .options::-webkit-scrollbar { display: none; }
-.options .hint { color: var(--quiet); }
+.options .hint { color: var(--quiet); padding-right: 12px; }
 .options .hint.short { white-space: nowrap; }
 .options .what { font-weight: 600; min-width: 64px; white-space: nowrap; }
-.options .end { display: inline-flex; gap: 6px; margin-left: auto; padding-left: 8px; }
-.options > .hint + .btn { margin-left: auto; }
+.options .end { position: sticky; right: 0; z-index: 1; display: inline-flex; align-items: center; align-self: stretch; gap: 6px; margin: 0 0 0 auto; padding: 0 12px 0 10px; background: linear-gradient(to right, transparent, var(--panel) 10px); }
+.options > .hint:not(.short) { flex: 1; }
 .aa { font-weight: 600; font-size: 20px; line-height: 1; } .aa.small { font-size: 14px; }
 
 .rail { grid-area: rail; display: flex; flex-direction: column; gap: 2px; padding: 8px 6px; background: var(--panel); border-right: 1px solid var(--line); overflow-y: auto; scrollbar-width: thin; }
@@ -221,7 +223,7 @@ p, h2, h3, dl, dd, ol, table { margin: 0; padding: 0; }
   .app, .app.with-pages { grid-template: 'top' 52px 'options' 52px 'work' minmax(0, 1fr) 'rail' auto / minmax(0, 1fr); }
   .top { gap: 2px; padding: 0 6px; }
   .top .open span, .save span { display: none; } .top .open, .save { padding: 0; min-width: var(--tap); }
-  .options { padding: 0 8px; gap: 6px; } .options .hint { font-size: 15px; line-height: 1.25; } .options .hint.short { display: none; }
+  .options { padding: 0 0 0 8px; gap: 6px; } .options .end { padding-right: 8px; } .options .hint { font-size: 15px; line-height: 1.25; } .options .hint.short { display: none; }
   .rail { flex-direction: row; border-right: 0; border-top: 1px solid var(--line); padding: 4px 4px max(4px, env(safe-area-inset-bottom)); overflow: auto hidden; scrollbar-width: none; }
   .tool { min-width: 68px; min-height: 52px; font-size: 13px; }
   .pages { grid-area: work; z-index: 2; width: 184px; box-shadow: var(--lift); }

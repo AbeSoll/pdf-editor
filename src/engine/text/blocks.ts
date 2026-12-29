@@ -68,10 +68,10 @@ function collect(it: Show, room: Box, groups: Groups, name?: string): void {
   const dir = { c: a / wide, s: b / wide }, flip = det < 0 ? -1 : 1;
   const angle = Math.round((Math.atan2(dir.s, dir.c) * 180) / Math.PI * 2) / 2;
   if (Math.abs(dir.s) < 0.002) { dir.s = 0; dir.c = Math.sign(dir.c); } else if (Math.abs(dir.c) < 0.002) { dir.c = 0; dir.s = Math.sign(dir.s); }
-  const invisible = it.state.mode === 3, key = name ?? `${angle === -180 ? 180 : angle}/${flip}/${invisible}/${it.font.vertical}`;
+  const st = it.state, invisible = st.mode === 3 || ((st.mode === 1 || st.fillAlpha === 0) && (st.mode === 0 || st.strokeAlpha === 0)), key = name ?? `${angle === -180 ? 180 : angle}/${flip}/${invisible}/${it.font.vertical}`;
   let g = groups.get(key);
   if (!g) groups.set(key, g = { frame: { ...dir, flip }, recs: [], invisible, vertical: it.font.vertical });
-  const f = g.frame, st = it.state, per = st.size ? wide / st.size : 0; // page length of one unit of text space
+  const f = g.frame, per = st.size ? wide / st.size : 0; // page length of one unit of text space
   const lean = (c * dir.c + d * dir.s) / high;
   const s = style({
     font: it.font, fontObj: st.fontObj, size: high, stretch: wide / high, skew: Math.abs(lean) < 0.003 ? 0 : lean, rise: 0, space: st.charSpace * per,

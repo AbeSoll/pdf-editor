@@ -16,7 +16,7 @@ interface Lasso { x0: number; y0: number; x1: number; y1: number; add: string[] 
 
 export function EditLayer({ spot, zoom, drawn }: { spot: Spot; zoom: number; drawn: number }) {
   const { page } = spot, things = useApp((s) => s.things[page.rev]) ?? NONE, picked = useApp((s) => (s.picked?.page === page.id ? s.picked.ids : null)), typing = useApp((s) => !!s.text);
-  const [over, setOver] = useState<string | null>(null), [drag, setDrag] = useState<Drag | null>(null), [lasso, setLasso] = useState<Lasso | null>(null), svg = useRef<SVGSVGElement>(null);
+  const [mouse, setMouse] = useState<[number, number] | null>(null), [drag, setDrag] = useState<Drag | null>(null), [lasso, setLasso] = useState<Lasso | null>(null), svg = useRef<SVGSVGElement>(null);
   const live = useRef<Drag | null>(null), press = useRef<{ x: number; y: number; touch: boolean; text: boolean; hit: ThingView | null; id: number } | null>(null), settle = useRef(0);
   const chosen = useMemo(() => (picked ? things.filter((t) => picked.includes(t.id)) : NONE), [picked, things]);
   const near = (touch: boolean): number => (touch ? 10 : 4) / zoom;
@@ -60,14 +60,14 @@ export function EditLayer({ spot, zoom, drawn }: { spot: Spot; zoom: number; dra
 
   const move = (e: Press): void => {
     const [x, y] = place(e), p = press.current, d = live.current;
-    if (!e.buttons && !p) { const h = hitTest(things, x, y, near(false)); setOver(h && !chosen.includes(h) ? h.id : null); return; }
+    if (!e.buttons && !p) { setMouse(e.pointerType === 'touch' ? null : [x, y]); return; }
     if (p?.text) { if (Math.hypot(x - p.x, y - p.y) * zoom > 4) type({ do: 'point', x, y, extend: true, unit: 'letter' }); return; }
     if (d) {
       if (!d.moved && Math.hypot(x - d.x, y - d.y) * zoom < 3) return;
       const now = get().picked?.page === page.id ? things.filter((t) => get().picked!.ids.includes(t.id)) : NONE;
       if (!now.length) return;
       live.current = { ...d, moved: true, ...transform(d, x, y, e.shiftKey, now) };
-      setDrag(live.current); setOver(null);
+      setDrag(live.current);
       return;
     }
     if (lasso) setLasso({ ...lasso, x1: x, y1: y });
@@ -127,14 +127,14 @@ export function EditLayer({ spot, zoom, drawn }: { spot: Spot; zoom: number; dra
   useEffect(() => { if (settle.current && drawn === page.rev && drawn !== settle.current) { settle.current = 0; setDrag(null); } }, [drawn, page.rev]);
   useEffect(() => { if (!settle.current) return; const t = setTimeout(() => { settle.current = 0; setDrag(null); }, 2500); return () => clearTimeout(t); }, [drag, page.rev]);
 
-  const hover = !typing && !drag && over ? things.find((t) => t.id === over) : undefined, z = zoom;
+  const under = !typing && !drag && !lasso && mouse ? hitTest(things, mouse[0], mouse[1], near(false)) : null, hover = under && !chosen.includes(under) ? under : null, z = zoom;
   const t = drag?.t ?? ID, moved = box ? [0, 2, 4, 6].flatMap((i) => [tx(t, box[i], box[i + 1]), ty(t, box[i], box[i + 1])]) : null;
   return (
     <div className="editing">
       {drag && box && <Ghost page={page.id} box={box} t={t} zoom={z} />}
       <svg
         ref={svg} className="marks" width="100%" height="100%" style={{ cursor: hover ? (hover.kind === 'text' && hover.editable ? 'text' : 'move') : undefined }}
-        onPointerDown={(e) => void down(e)} onPointerMove={move} onPointerUp={(e) => void up(e)} onPointerCancel={cancel} onPointerLeave={() => setOver(null)}
+        onPointerDown={(e) => void down(e)} onPointerMove={move} onPointerUp={(e) => void up(e)} onPointerCancel={cancel} onPointerLeave={() => setMouse(null)}
       >
         {hover && <path d={path(hover.corners, z)} className="hover" />}
         {drag?.guides.map((g, i) => <line key={i} className="guide" x1={g[0] * z} y1={g[1] * z} x2={g[2] * z} y2={g[3] * z} />)}

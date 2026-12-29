@@ -79,7 +79,6 @@ export function InkLayer({ spot, zoom, drawn }: { spot: Spot; zoom: number; draw
     if (e.button !== 0) return;
     const [x, y] = place(e);
     if (tool === 'text') { e.preventDefault(); keys.focus(); void startNewText(page.id, x, y); return; }
-    if (tool === 'fill') return;
     e.preventDefault();
     svg.current!.setPointerCapture(e.pointerId);
     if (tool === 'draw') { if (wait.current) clearTimeout(wait.current); live.current = [x, y]; setStrokes([...strokes, live.current]); return; }
@@ -123,7 +122,7 @@ export function InkLayer({ spot, zoom, drawn }: { spot: Spot; zoom: number; draw
   };
   const cancel = (): void => { live.current = null; setDrag(null); setQuads(null); setStrokes(all.current); };
 
-  const z = zoom, cursor = tool === 'text' ? 'text' : tool === 'fill' ? 'default' : 'crosshair';
+  const z = zoom, cursor = tool === 'text' ? 'text' : 'crosshair';
   return (
     <svg ref={svg} className={`marks ink ${tool}`} width="100%" height="100%" style={{ cursor }} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={cancel}>
       {strokes.map((p, i) => <path key={i} d={line(p, z)} fill="none" stroke={css(pen.color)} strokeWidth={pen.width * z} strokeLinecap="round" strokeLinejoin="round" />)}

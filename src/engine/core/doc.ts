@@ -34,14 +34,14 @@ export interface PageShape {
 
 const INHERITED = ['Resources', 'MediaBox', 'CropBox', 'Rotate'] as const;
 const LETTER: Box = [0, 0, 612, 792];
+// Counted on from file to file, so that nothing drawn for one file is ever taken for another.
+let nextId = 1, nextRev = 1;
 
 export class Doc implements Resolver {
   readonly file: PdfFile;
   state: DocState;
   private readonly first: DocState;
   private nextNum: number;
-  private nextId = 1;
-  private nextRev = 1;
   /** Page dictionaries with everything they inherit filled in. */
   private filled = new Map<number, Dict>();
 
@@ -82,7 +82,7 @@ export class Doc implements Resolver {
       let full = d;
       for (const k of INHERITED) if (!d.has(k) && got.has(k)) full = full.with({ [k]: got.get(k) });
       if (full !== d) this.filled.set(num, full);
-      out.push({ id: this.nextId++, num, rev: this.nextRev++ });
+      out.push({ id: nextId++, num, rev: nextRev++ });
     };
     visit(this.catalog.get('Pages') ?? null, null, 0);
     return out;
@@ -102,8 +102,8 @@ export class Doc implements Resolver {
   apply(c: Change): DocState { return (this.state = c.finish()); }
 
   newNum(): number { return this.nextNum++; }
-  newId(): number { return this.nextId++; }
-  newRev(): number { return this.nextRev++; }
+  newId(): number { return nextId++; }
+  newRev(): number { return nextRev++; }
 
   /** The whole document as a file. */
   save(): Uint8Array {

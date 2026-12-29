@@ -306,7 +306,7 @@ export class PdfFont {
       if (g && this.gid(g) === g) code = g;
     }
     if (code === undefined) return null;
-    if (this.type3 && this.width(code) <= 0) return null;
+    if (this.natural(code) <= 0 && !/^\p{M}/u.test(ch)) return null; // nobody could say how much room it needs
     if (ch === ' ' ? this.width(code) <= 0 || !(this.used.has(code) || !this.embedded || this.gid(code) >= 0) : !this.has(code)) return null;
     return { code, bytes: this.bytes(code) };
   }
@@ -319,12 +319,19 @@ export class PdfFont {
   /** Forget which codes go with which letters: called after more pages were read. */
   learn(code: number): void { if (!this.used.has(code)) { this.used.add(code); this.reverse = null; } }
 
-  /** Natural width of a letter that is about to be typed. */
+  /** Natural width of a letter. Many files say 0, or nothing, for letters they never used, although the font does have them. */
   natural(code: number): number {
     const w = this.width(code);
-    if (w > 0) return w;
-    const p = this.embedded ? this.program() : null, g = p?.sfnt ? this.gid(code) : -1;
-    return g > 0 ? p!.sfnt!.advance(g) / 1000 : w;
+    if (this.type3 || (w > 0 && this.widths.has(this.cid(code)))) return w;
+    if (this.embedded) { const v = this.programWidth(code); return v ? v / 1000 : w; }
+    const name = this.glyphs[code], v = this.standard && name ? standardWidth(this.standard, name) : undefined;
+    return v ? v / 1000 : w;
+  }
+  /** Width a letter takes up on the paper. Accents that sit on another letter have none. */
+  room(code: number, text: string): number {
+    const w = this.width(code);
+    if (this.type3 || (w !== 0 && this.widths.has(this.cid(code))) || !text || /^\p{M}/u.test(text) || this.isEmpty(code)) return w;
+    return this.natural(code);
   }
 
   /** Width of a normal space, for a font size of 1. */

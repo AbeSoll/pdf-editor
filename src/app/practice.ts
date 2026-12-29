@@ -2,6 +2,8 @@
 import { zlibSync } from 'fflate';
 
 const W = 595, H = 842;
+/** The boxes to fill in: name, guests, cake, parking. */
+const FIELDS = [[90, 581, 280, 601], [350, 581, 410, 601], [56, 620, 70, 634], [206, 620, 220, 634]];
 const bytes = (s: string): Uint8Array => { const b = new Uint8Array(s.length); for (let i = 0; i < s.length; i++) b[i] = s.charCodeAt(i) & 255; return b; };
 const esc = (s: string): string => s.replace(/[\\()]/g, '\\$&');
 
@@ -52,6 +54,7 @@ export function practicePdf(): Uint8Array {
   text('F2', 16, 56, 566, 'Fill in and sign', ink);
   text('F1', 11, 56, 595, 'Name', ink); text('F1', 11, 306, 595, 'Guests', ink);
   text('F1', 11, 78, 631, 'I will bring a cake', ink); text('F1', 11, 228, 631, 'I need a parking space', ink);
+  for (const [x0, y0, x1, y1] of FIELDS) t.push(`q 0.45 0.56 0.62 RG 0.75 w ${x0} ${H - y1} ${x1 - x0} ${y1 - y0} re S Q`);
   t.push(`q 0.36 0.44 0.48 RG 0.75 w 56 ${H - 700} m 280 ${H - 700} l S Q`);
   text('F1', 10, 56, 714, 'Sign here: press "Sign" and draw your name', soft);
   text('F1', 9, 56, 790, 'Your own files never leave your device. Everything happens right here.', soft);
@@ -66,8 +69,7 @@ export function practicePdf(): Uint8Array {
     '<</Type/Font/Subtype/Type1/BaseFont/Helvetica-Bold/Encoding/WinAnsiEncoding>>',
     [`<</Type/XObject/Subtype/Image/Width ${w}/Height ${h}/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/FlateDecode/Length ${photo.length}>>`, photo],
     '<</Type/Font/Subtype/Type1/BaseFont/ZapfDingbats>>',
-    field('Name', 90, 581, 280, 601), field('Guests', 350, 581, 410, 601),
-    tick('Cake', 56, 620, 70, 634), tick('Parking', 206, 620, 220, 634),
+    field('Name', FIELDS[0]), field('Guests', FIELDS[1]), tick('Cake', FIELDS[2]), tick('Parking', FIELDS[3]),
   ];
   const body = bytes(t.join('\n'));
   objs.push([`<</Length ${body.length}>>`, body]);
@@ -88,9 +90,9 @@ export function practicePdf(): Uint8Array {
   return all;
 }
 
-const rect = (x0: number, y0: number, x1: number, y1: number): string => `/Rect[${x0} ${H - y1} ${x1} ${H - y0}]`;
-const field = (name: string, x0: number, y0: number, x1: number, y1: number): string => `<</Type/Annot/Subtype/Widget/FT/Tx/T(${name})${rect(x0, y0, x1, y1)}/F 4/P 3 0 R/DA(/Helv 11 Tf 0 g)/MK<</BC[0.62 0.72 0.77]>>/BS<</W 1/S/S>>>>`;
-const tick = (name: string, x0: number, y0: number, x1: number, y1: number): string => `<</Type/Annot/Subtype/Widget/FT/Btn/T(${name})${rect(x0, y0, x1, y1)}/F 4/P 3 0 R/DA(/ZaDb 0 Tf 0 g)/MK<</BC[0.36 0.44 0.48]/CA(4)>>/BS<</W 1/S/S>>/V/Off/AS/Off>>`;
+const rect = ([x0, y0, x1, y1]: number[]): string => `/Rect[${x0} ${H - y1} ${x1} ${H - y0}]`;
+const field = (name: string, box: number[]): string => `<</Type/Annot/Subtype/Widget/FT/Tx/T(${name})${rect(box)}/F 4/P 3 0 R/DA(/Helv 11 Tf 0 g)>>`;
+const tick = (name: string, box: number[]): string => `<</Type/Annot/Subtype/Widget/FT/Btn/T(${name})${rect(box)}/F 4/P 3 0 R/DA(/ZaDb 0 Tf 0 g)/MK<</CA(4)>>/V/Off/AS/Off>>`;
 
 function star(cx: number, cy: number, r: number, inner: number): string {
   let s = '';

@@ -50,12 +50,12 @@ export function ColorPick({ value, onPick, label, none, list = COLORS }: { value
   );
 }
 
-export function Pick<T extends string | number>({ value, list, onPick, label, className = '' }: { value: T | null; list: [T, string][]; onPick: (v: T) => void; label: string; className?: string }) {
+export function Pick<T extends string | number>({ value, list, onPick, label, className = '', other = String }: { value: T | null; list: [T, string][]; onPick: (v: T) => void; label: string; className?: string; other?: (v: T) => string }) {
   const id = useId();
   return (
     <span className={`pick ${className}`}>
       <select id={id} aria-label={label} title={label} value={value === null ? '' : String(value)} onChange={(e) => { const hit = list.find(([v]) => String(v) === e.target.value); if (hit) onPick(hit[0]); }}>
-        {(value === null || !list.some(([v]) => v === value)) && <option value={value === null ? '' : String(value)}>{value === null ? 'Mixed' : String(value)}</option>}
+        {(value === null || !list.some(([v]) => v === value)) && <option value={value === null ? '' : String(value)}>{value === null ? 'Mixed' : other(value)}</option>}
         {list.map(([v, name]) => <option key={String(v)} value={String(v)}>{name}</option>)}
       </select>
       <ChevronDown size={14} />

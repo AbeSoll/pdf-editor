@@ -32,14 +32,21 @@ export function pickFiles(accept: string, several = false): Promise<File[]> {
 interface Downloads { save(o: { filename: string; data: Blob }): Promise<unknown> }
 interface Host { use(name: string): Promise<unknown> }
 
+const host = (): Host | null => { const h = (window as unknown as { claude?: Host }).claude; return typeof h?.use === 'function' ? h : null; };
+let downloads: Promise<Downloads | null> | null = null;
+/** On claude.ai the page has to ask for a way to hand over files. Asking early keeps the save button quick. */
+export function prepareSaving(): Promise<Downloads | null> | null {
+  const h = host();
+  return h ? (downloads ??= h.use('downloads').then((d) => d as Downloads | null, () => null)) : null;
+}
+
 export type Saved = 'saved' | 'cancelled' | { problem: string };
 
 /** Hands the finished file to the person. */
 export async function saveFile(name: string, bytes: Uint8Array): Promise<Saved> {
-  const data = new Blob([bytes as Uint8Array<ArrayBuffer>], { type: 'application/pdf' }), host = (window as unknown as { claude?: Host }).claude;
-  if (host?.use) {
-    let d: Downloads | null = null;
-    try { d = (await host.use('downloads')) as Downloads | null; } catch { /* handled below */ }
+  const data = new Blob([bytes as Uint8Array<ArrayBuffer>], { type: 'application/pdf' }), asked = prepareSaving();
+  if (asked) {
+    const d = await asked;
     if (d) {
       try { await d.save({ filename: name, data }); return 'saved'; } catch (e) {
         const code = (e as { code?: string }).code ?? '';

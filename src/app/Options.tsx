@@ -21,8 +21,8 @@ export function Options() {
   if (tool === 'draw') return <PenOptions />;
   if (tool === 'highlight') return <MarkerOptions />;
   if (tool === 'shape') return <ShapeOptions />;
-  const hint = { edit: 'Click any words to change them. Click a picture or shape to move, resize or delete it.', text: 'Click where the new text should go, then type.', erase: 'Drag a box around what should disappear. It is really removed, not just covered.', fill: 'Click a field to fill it in.' }[tool];
-  return <div className="options"><p className="hint">{hint}</p>{tool !== 'edit' && <Tool text icon={<Check size={18} />} label="Done" onClick={() => set({ tool: 'edit' })} />}</div>;
+  const hint = { edit: 'Click any words to change them. Click a picture or shape to move, resize or delete it.', text: 'Click where the new text should go, then type.', erase: 'Drag a box around what should disappear. It is really removed, not just covered.' }[tool];
+  return <div className="options"><p className="hint">{hint}</p>{tool !== 'edit' && <Done />}</div>;
 }
 
 function FontPick({ value }: { value: string | null }) {
@@ -55,7 +55,7 @@ function TextOptions() {
       <span className="group">
         {([['left', AlignLeft, 'Left'], ['center', AlignCenter, 'Middle'], ['right', AlignRight, 'Right'], ['justify', AlignJustify, 'Both sides straight']] as const).map(([a, Icon, name]) => <Tool key={a} icon={<Icon size={18} />} label={name} on={l.align === a} {...stay} onClick={() => align(a)} />)}
       </span>
-      <Pick label="Space between lines" value={Math.round(l.lead * 100) / 100} list={[[1, 'Lines 1.0'], [1.15, 'Lines 1.15'], [1.2, 'Lines 1.2'], [1.5, 'Lines 1.5'], [2, 'Lines 2.0']]} onPick={(lead) => { type({ do: 'spacing', lead }); keys.focus(); }} className="lines" />
+      <Pick label="Space between lines" value={Math.round(l.lead * 100) / 100} list={[[1, 'Lines 1.0'], [1.15, 'Lines 1.15'], [1.2, 'Lines 1.2'], [1.5, 'Lines 1.5'], [2, 'Lines 2.0']]} other={(v) => `Lines ${v}`} onPick={(lead) => { type({ do: 'spacing', lead }); keys.focus(); }} className="lines" />
       <span className="end">
         <Tool icon={<Trash2 size={18} />} label="Delete this text" className="danger" {...stay} onClick={() => { type({ do: 'all' }, { do: 'delete', unit: 'back' }); void endText(); }} />
         <Tool text icon={<Check size={18} />} label="Done" className="strong" onClick={() => void endText()} />

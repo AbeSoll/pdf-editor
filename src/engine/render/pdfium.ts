@@ -22,7 +22,8 @@ export class Pdfium {
   private constructor(fn: WrappedPdfiumModule) { this.fn = fn; }
 
   static async start(wasm: ArrayBuffer): Promise<Pdfium> {
-    const fn = await init({ wasmBinary: wasm });
+    // The bytes are here already, so the name is never looked up. Saying so keeps it from building a web address, which fails inside a page of one piece.
+    const fn = await init({ wasmBinary: wasm, locateFile: (name: string) => name } as Parameters<typeof init>[0]);
     fn.PDFiumExt_Init();
     return new Pdfium(fn);
   }

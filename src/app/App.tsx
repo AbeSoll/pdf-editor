@@ -4,6 +4,7 @@ import { Minus, PanelLeft, Plus, X } from 'lucide-react';
 import { Desk, zooming } from './Desk.tsx';
 import { Dialogs } from './Dialogs.tsx';
 import { warmUp } from './engine.ts';
+import { prepareSaving } from './files.ts';
 import { Options } from './Options.tsx';
 import { PagesPanel } from './PagesPanel.tsx';
 import { practicePdf } from './practice.ts';
@@ -20,6 +21,7 @@ export function App() {
     if (!first.current) return;
     first.current = false;
     warmUp();
+    void prepareSaving();
     void openBytes('Practice page.pdf', practicePdf(), '', true);
   }, []);
   useEffect(() => {

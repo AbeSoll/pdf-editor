@@ -305,7 +305,8 @@ class Reader {
           let gx = ox, gy = oy + st.rise, step = w;
           if (font.vertical) { const v = font.tallMetrics(code); gx -= v[1] * tfs * th; gy -= v[2] * tfs; step = v[0]; }
           font.learn(code);
-          item.glyphs.push({ show: item, index: item.glyphs.length, code, size: len, text: font.text(code, len), x: tx(whole, gx, gy), y: ty(whole, gx, gy), w });
+          const t = font.text(code, len);
+          item.glyphs.push({ show: item, index: item.glyphs.length, code, size: len, text: t, x: tx(whole, gx, gy), y: ty(whole, gx, gy), w: font.vertical ? w : font.room(code, t) });
           const extra = st.charSpace + (len === 1 && b[i] === 32 ? st.wordSpace : 0);
           if (font.vertical) oy += step * tfs + extra; else ox += (step * tfs + extra) * th;
           i += len;

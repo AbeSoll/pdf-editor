@@ -23,7 +23,7 @@
       if ($LASTEXITCODE -eq 0) { return }
     }
     try { Invoke-WebRequest -Uri $address -OutFile $file -UseBasicParsing -ErrorAction Stop }
-    catch { throw 'The download did not work. Check your internet connection.' }
+    catch { throw "The download did not work. Check your internet connection. ($($_.Exception.Message))" }
   }
   function Open-Zip([string]$file, [string]$folder) { [IO.Compression.ZipFile]::ExtractToDirectory($file, $folder) }
   # A virus scanner may still be looking at new files for a moment.

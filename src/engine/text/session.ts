@@ -13,6 +13,8 @@ export type Move = 'left' | 'right' | 'up' | 'down' | 'home' | 'end' | 'top' | '
 
 export type Command =
   | { do: 'insert'; text: string }
+  /** A word that is still being put together by the keyboard: it replaces what it was before. */
+  | { do: 'compose'; text: string; done: boolean }
   | { do: 'delete'; unit: 'back' | 'forward' | 'wordBack' | 'wordForward' | 'lineBack' }
   | { do: 'move'; to: Move; extend: boolean }
   | { do: 'select'; from: number; to: number }
@@ -93,8 +95,10 @@ export class TextSession {
 
   async run(c: Command): Promise<void> {
     if (c.do !== 'move' || (c.to !== 'up' && c.to !== 'down')) this.keepU = null;
+    if (c.do !== 'compose') this.open = null;
     switch (c.do) {
       case 'insert': return this.insert(c.text);
+      case 'compose': return this.compose(c.text, c.done);
       case 'delete': return this.remove(c.unit);
       case 'move': this.move(c.to, c.extend); break;
       case 'select': this.select(c.from, c.to); break;
@@ -170,11 +174,21 @@ export class TextSession {
     const { cells, missing } = await this.typist.cells(text, look, near);
     this.missing.push(...missing);
     if (!cells.length && from === to) return;
-    const one = cells.length === 1 && from === to, kind = one ? (isBlank(cells[0]) ? 'blank' : cells[0].t === '\n' ? '' : 'type') : '';
+    const one = (cells.length === 1 && from === to) || this.open !== null, kind = one ? (isBlank(cells[0]) ? 'blank' : cells[0].t === '\n' ? '' : 'type') : '';
     // A word and the blank after it belong together.
     if (kind === 'blank' && this.lastKind === 'type') this.lastKind = 'blank';
     this.set(this.splice(from, to, cells), { a: from + cells.length, f: from + cells.length, late: false }, kind);
     this.next = null;
+  }
+
+  /** Where the unfinished word starts. */
+  private open: number | null = null;
+  private async compose(text: string, done: boolean): Promise<void> {
+    if (this.open !== null) { const f = this.now.sel.f, style = this.open < f ? this.flow.cells[this.open].style : null; this.now = { ...this.now, sel: { a: this.open, f, late: false } }; if (style) this.next = Typist.wanted(style); }
+    const from = this.range[0];
+    if (text) await this.insert(text); else if (this.range[0] !== this.range[1]) this.remove('back');
+    this.lastKind = 'type';
+    this.open = done ? null : from;
   }
 
   private remove(unit: 'back' | 'forward' | 'wordBack' | 'wordForward' | 'lineBack'): void {

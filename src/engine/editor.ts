@@ -2,18 +2,19 @@
 // Places on a page are given the way a person sees the page: in points, from the top left corner, y down.
 import { addCover, addHighlight, addImage, addPicture, addShape, addStrokes, type Ink, type PictureData, type ShapeKind } from './content/add.ts';
 import { arrangeThings, copyThings, deleteThings, moveThings, recolor, type ShapeLook } from './content/moves.ts';
+import { colorAround, eraseArea, type Pixels } from './content/erase.ts';
 import { PageEdit } from './content/patch.ts';
-import { FIRST_STATE, layers, readContent, type PageContent, type Part } from './content/read.ts';
+import { FIRST_STATE, layers, readContent, type Image, type PageContent, type Part } from './content/read.ts';
 import { findThings, type Thing } from './content/things.ts';
 import { Doc, type Change, type DocState, type PageEntry, type PageShape } from './core/doc.ts';
 import { boxOf, growth, ID, invert, mul, tx, ty, type Box, type Mat } from './core/matrix.ts';
-import { asDict, asNum, Dict, PdfError } from './core/objects.ts';
+import { asDict, asNum, Dict, Name, PdfError } from './core/objects.ts';
 import { FontShelf, Library, shownName, type FamilyId } from './fonts/library.ts';
 import { type OpenResult, Pdfium, type PdfiumDoc, type Picture } from './render/pdfium.ts';
 import { findBlocks } from './text/blocks.ts';
 import { areaOf, emitText, replaceText } from './text/emit.ts';
 import { type Flow } from './text/flow.ts';
-import { fromU, fromV, style, toU, toV, type Frame, type Style, type TextBlock } from './text/model.ts';
+import { fromU, fromV, looks, style, toU, toV, type Frame, type Style, type TextBlock } from './text/model.ts';
 import { TextSession, type Command, type LookView } from './text/session.ts';
 import { Typist, type StyleChange } from './text/typing.ts';
 
@@ -82,6 +83,13 @@ export interface TextUi {
 export type TextCommand = Command | { do: 'edge'; side: 'left' | 'right'; x: number; y: number };
 export interface NewLook { family: FamilyId; size: number; bold?: boolean; italic?: boolean; color?: number }
 
+/** The answer to a change on a page: the new page list, and the things that were changed, as they are called now. */
+export interface Done { info: DocInfo; picked: string[] }
+interface Wanted { kind: ThingView['kind']; corners: number[] }
+
+/** A line of text for marking with the mouse: where it starts, which way it runs, and where each letter begins. */
+export interface TextLine { block: number; x: number; y: number; dx: number; dy: number; ux: number; uy: number; up: number; down: number; at: number[]; text: string[] }
+
 interface Step { state: DocState; label: string; page: number | null }
 interface Model { rev: number; num: number; shape: PageShape; content: PageContent; blocks: TextBlock[]; things: Thing[]; view: ThingView[] }
 interface Typing { entry: PageEntry; shape: PageShape; content: PageContent; thing: string | null; text: TextSession; base: PdfiumDoc | null }
@@ -140,7 +148,7 @@ export class Editor {
     for (const m of this.minis.values()) m.close();
     this.minis.clear(); this.models.clear(); this.untouched.clear(); this.shapes.clear();
     this.original?.close();
-    this.original = this.opened = this.saved = null; this.past = []; this.future = []; this.at = null; this.readOnly = false;
+    this.original = this.opened = this.saved = null; this.clip = null; this.past = []; this.future = []; this.at = null; this.readOnly = false;
   }
 
   /** The finished file. */
@@ -258,46 +266,119 @@ export class Editor {
   /** A movement on the screen as a movement on the page. */
   private onPage(shape: PageShape, t: Mat): Mat { return mul(mul(shape.toView, t), invert(shape.toView) ?? ID); }
 
-  deleteThings(id: number, ids: string[]): DocInfo { return this.edit(id, 'Delete', (e, m) => deleteThings(e, this.picked(m, ids))); }
-  moveThings(id: number, ids: string[], t: Mat): DocInfo { return this.edit(id, 'Move', (e, m) => moveThings(e, this.picked(m, ids), this.onPage(m.shape, t))); }
-  arrange(id: number, ids: string[], to: 'front' | 'back'): DocInfo { return this.edit(id, to === 'front' ? 'Bring to front' : 'Send to back', (e, m) => arrangeThings(e, this.picked(m, ids), to)); }
-  recolor(id: number, ids: string[], look: ShapeLook): DocInfo { return this.edit(id, 'Change colour', (e, m) => recolor(e, this.picked(m, ids).flatMap((t) => t.shapes), look)); }
-  /** Puts copies of things on a page, moved by dx and dy. */
-  copy(from: number, ids: string[], to: number, dx: number, dy: number): DocInfo {
-    const a = this.model(this.entry(from)), p = this.entry(to), shape = this.shape(p);
-    const t = mul(mul(a.shape.toView, [1, 0, 0, 1, dx, dy]), invert(shape.toView) ?? ID);
-    return this.edit(to, 'Paste', (e) => copyThings(e, this.picked(a, ids), t));
+  /** Things get new names when a page changes. This finds them again by what they are and where they should be. */
+  private refind(id: number, want: Wanted[]): string[] {
+    const list = this.model(this.entry(id)).view, out: string[] = [];
+    const size = (c: number[]): [number, number, number, number] => { const xs = [c[0], c[2], c[4], c[6]], ys = [c[1], c[3], c[5], c[7]], x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys); return [(x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0]; };
+    for (const w of want) {
+      const a = size(w.corners);
+      let best: ThingView | null = null, least = 4 + 0.35 * Math.hypot(a[2], a[3]);
+      for (const t of list) {
+        if (t.kind !== w.kind || out.includes(t.id)) continue;
+        const b = size(t.corners), d = Math.hypot(a[0] - b[0], a[1] - b[1]) + 0.15 * (Math.abs(a[2] - b[2]) + Math.abs(a[3] - b[3])) - 1e-4 * t.order;
+        if (d < least) { least = d; best = t; }
+      }
+      if (best) out.push(best.id);
+    }
+    return out;
+  }
+  private wanted(m: Model, ids: string[], t: Mat = ID): Wanted[] { const s = new Set(ids); return m.view.filter((v) => s.has(v.id)).map((v) => ({ kind: v.kind, corners: flatten(t, v.corners) })); }
+  /** The thing drawn last: what was just added. */
+  private top(id: number): string[] { let best: ThingView | null = null; for (const t of this.model(this.entry(id)).view) if (!best || t.order > best.order) best = t; return best ? [best.id] : []; }
+
+  deleteThings(id: number, ids: string[]): Done { return { info: this.edit(id, 'Delete', (e, m) => deleteThings(e, this.picked(m, ids))), picked: [] }; }
+  moveThings(id: number, ids: string[], t: Mat): Done {
+    const want = this.wanted(this.model(this.entry(id)), ids, t);
+    return { info: this.edit(id, 'Move', (e, m) => moveThings(e, this.picked(m, ids), this.onPage(m.shape, t))), picked: this.refind(id, want) };
+  }
+  arrange(id: number, ids: string[], to: 'front' | 'back'): Done {
+    const want = this.wanted(this.model(this.entry(id)), ids);
+    return { info: this.edit(id, to === 'front' ? 'Bring to front' : 'Send to back', (e, m) => {
+      const mine = this.picked(m, ids), low = Math.min(...mine.map((t) => t.order));
+      // Behind everything, but still in front of what fills the whole page.
+      const floor = m.things.filter((t) => t.back && t.order < low && t.items.length).sort((a, b) => b.order - a.order)[0], last = floor?.items[floor.items.length - 1];
+      arrangeThings(e, mine, to, to === 'back' && last ? e.placeAfter(last as Image, m.shape.box) : undefined);
+    }), picked: this.refind(id, want) };
+  }
+  recolor(id: number, ids: string[], look: ShapeLook): Done {
+    const want = this.wanted(this.model(this.entry(id)), ids);
+    return { info: this.edit(id, 'Change colour', (e, m) => recolor(e, this.picked(m, ids).flatMap((t) => t.shapes), look)), picked: this.refind(id, want) };
+  }
+  private clip: { from: number; model: Model; ids: string[]; times: number } | null = null;
+  copyThings(id: number, ids: string[]): void { this.clip = { from: id, model: this.model(this.entry(id)), ids, times: 0 }; }
+  pasteThings(id: number): Done {
+    const c = this.clip;
+    if (!c) return { info: this.info(), picked: [] };
+    const step = c.from === id ? 12 * ++c.times : 0, t: Mat = [1, 0, 0, 1, step, step], shape = this.shape(this.entry(id));
+    const move = mul(mul(c.model.shape.toView, t), invert(shape.toView) ?? ID), want = this.wanted(c.model, c.ids, t);
+    return { info: this.edit(id, 'Paste', (e) => copyThings(e, this.picked(c.model, c.ids), move)), picked: this.refind(id, want) };
   }
 
   // ---- New things ----------------------------------------------------------------------
 
   private flat(shape: PageShape): (p: number[]) => number[] {
     const m = invert(shape.toView) ?? ID;
-    return (p) => { const out: number[] = []; for (let i = 0; i + 1 < p.length; i += 2) out.push(tx(m, p[i], p[i + 1]), ty(m, p[i], p[i + 1])); return out; };
+    return (p) => flatten(m, p);
   }
-  strokes(id: number, lines: number[][], ink: Ink, label = 'Draw'): DocInfo { return this.edit(id, label, (e, m) => addStrokes(e, lines.map(this.flat(m.shape)), ink)); }
-  highlight(id: number, quads: number[][], color: number): DocInfo { return this.edit(id, 'Highlight', (e, m) => addHighlight(e, quads.map(this.flat(m.shape)), color)); }
-  addShape(id: number, kind: ShapeKind, p: [number, number, number, number], ink: Ink): DocInfo {
+  strokes(id: number, lines: number[][], ink: Ink, label = 'Draw'): Done { return { info: this.edit(id, label, (e, m) => addStrokes(e, lines.map(this.flat(m.shape)), ink)), picked: this.top(id) }; }
+  highlight(id: number, quads: number[][], color: number): Done { return { info: this.edit(id, 'Highlight', (e, m) => addHighlight(e, quads.map(this.flat(m.shape)), color)), picked: [] }; }
+  addShape(id: number, kind: ShapeKind, p: [number, number, number, number], ink: Ink): Done {
     // Drawn upright as seen on the screen, whichever way the page is turned.
-    return this.edit(id, 'Add shape', (e, m) => {
+    const info = this.edit(id, 'Add shape', (e, m) => {
       const [x0, y0, x1, y1] = p, up = invert(m.shape.toView) ?? ID, line = kind === 'line' || kind === 'arrow';
       addShape(e, kind, line ? [x0, -y0, x1, -y1] : [Math.min(x0, x1), -Math.max(y0, y1), Math.max(x0, x1), -Math.min(y0, y1)], ink, mul([1, 0, 0, -1, 0, 0], up));
     });
+    return { info, picked: this.top(id) };
   }
   /** Places a picture in a box on the screen: x, y, width, height. */
-  addImage(id: number, picture: PictureData, at: [number, number, number, number], angle = 0, label = 'Add picture'): DocInfo {
-    return this.edit(id, label, (e, m, c) => {
+  addImage(id: number, picture: PictureData, at: [number, number, number, number], angle = 0, label = 'Add picture'): Done {
+    const info = this.edit(id, label, (e, m, c) => {
       const p = addPicture(c, picture);
       if (!p) throw new PdfError('This picture could not be read.');
       const [x, y, w, h] = at, k = Math.cos(angle), s = Math.sin(angle), cx = x + w / 2, cy = y + h / 2;
       const seen: Mat = mul([w, 0, 0, -h, -w / 2, h / 2], [k, s, -s, k, cx, cy]);
       addImage(e, p.ref, mul(seen, invert(m.shape.toView) ?? ID));
     });
+    return { info, picked: this.top(id) };
   }
   cover(id: number, box: Box, color: number): DocInfo { return this.edit(id, 'Cover', (e, m) => addCover(e, boxOf(invert(m.shape.toView) ?? ID, box), color)); }
+  /** Really takes away everything inside a box on the screen: x0, y0, x1, y1. */
+  async erase(id: number, box: Box): Promise<Done> {
+    const p = this.entry(id), m = this.model(p), c = this.doc.change(), e = new PageEdit(c, p.num, m.content), area = boxOf(invert(m.shape.toView) ?? ID, box), scale = 2;
+    const near = this.draw(id, p.rev, scale, { x: Math.floor(box[0] * scale) - 4, y: Math.floor(box[1] * scale) - 4, width: Math.ceil((box[2] - box[0]) * scale) + 8, height: Math.ceil((box[3] - box[1]) * scale) + 8 });
+    const color = near ? colorAround(near, 4, 4, near.width - 5, near.height - 5) : 0xffffff;
+    const left = await eraseArea(e, m.content, area, {
+      color,
+      pixels: (i) => this.pixels(i),
+      store: async (x) => {
+        let solid = true;
+        for (let k = 3; k < x.data.length; k += 4) if (x.data[k] !== 255) { solid = false; break; }
+        const jpeg = solid && x.width * x.height > 40_000 ? await toJpeg(x) : null;
+        return addPicture(c, jpeg ? { kind: 'jpeg', bytes: jpeg } : { kind: 'rgba', ...x })!.ref;
+      },
+    });
+    if (left) addCover(e, area, color);
+    e.finish();
+    return { info: this.apply(c, 'Erase', id), picked: [] };
+  }
+  /** A picture of the page by itself, with the size it is stored in. */
+  private pixels(i: Image): Pixels | null {
+    let w = asNum(this.doc, i.dict.get('Width') ?? i.dict.get('W'), 0), h = asNum(this.doc, i.dict.get('Height') ?? i.dict.get('H'), 0);
+    if (!w || !h) return null;
+    const k = Math.min(1, Math.sqrt(24e6 / (w * h)));
+    w = Math.max(1, Math.round(w * k)); h = Math.max(1, Math.round(h * k));
+    const c = this.doc.change(), num = c.add(new Dict()).num, e = new PageEdit(c, num, emptyPage()), at = e.end(), back = invert(i.state.ctm);
+    if (!back) return null;
+    // Without its frame and see-through settings: those are added again when it goes back on the page.
+    e.insert(at, e.copyOf(at, { ...i, state: { ...i.state, clip: null, mask: null, blend: null, fillAlpha: 1, strokeAlpha: 1 } }, mul(back, [w, 0, 0, h, 0, 0])));
+    c.put(num, Dict.of({ Type: Name.of('Page'), MediaBox: [0, 0, w, h] }));
+    e.finish();
+    const d = this.small(this.doc.onePage(num, c));
+    try { return d.draw(0, { scale: 1, clear: true, annotations: false }); } finally { d.close(); }
+  }
   /** Swaps a picture for another one in the same place, keeping its shape. */
-  replaceImage(id: number, thing: string, picture: PictureData): DocInfo {
-    return this.edit(id, 'Replace picture', (e, m, c) => {
+  replaceImage(id: number, thing: string, picture: PictureData): Done {
+    const info = this.edit(id, 'Replace picture', (e, m, c) => {
       const [t] = this.picked(m, [thing]), p = addPicture(c, picture);
       if (!t || !p) throw new PdfError('This picture could not be read.');
       const o = t.corners, w = Math.hypot(o[2] - o[0], o[3] - o[1]) || 1, h = Math.hypot(o[6] - o[0], o[7] - o[1]) || 1, k = Math.min(w / p.width, h / p.height) , a = (p.width * k) / w, b = (p.height * k) / h;
@@ -305,6 +386,7 @@ export class Editor {
       deleteThings(e, [t]);
       addImage(e, p.ref, [ux * a, uy * a, vx * b, vy * b, x, y]);
     });
+    return { info, picked: this.top(id) };
   }
 
   // ---- Typing ----------------------------------------------------------------------------
@@ -399,17 +481,24 @@ export class Editor {
   }
 
   /** Ends typing. The changed text becomes part of the page. */
-  textClose(keep = true): DocInfo {
+  textClose(keep = true): Done {
     const t = this.typing;
     this.typing = null;
     t?.base?.close();
-    if (!t || !keep || !t.text.changed || (!t.text.block && t.text.empty)) return this.info();
+    if (!t || !keep || !t.text.changed || (!t.text.block && t.text.empty)) return { info: this.info(), picked: t?.thing ? [t.thing] : [] };
+    const area = this.textBox(t);
     const { flow, frame, block, empty } = t.text, c = this.doc.change(), e = new PageEdit(c, t.entry.num, t.content);
     this.writeFonts(c, flow);
     if (block) replaceText(e, block, empty ? null : flow, frame);
     else e.insert(e.end(), emitText(e, e.end(), frame, flow, t.text.layout));
     e.finish();
-    return this.apply(c, block ? (empty ? 'Delete text' : 'Edit text') : 'Add text', t.entry.id);
+    const info = this.apply(c, block ? (empty ? 'Delete text' : 'Edit text') : 'Add text', t.entry.id);
+    return { info, picked: empty ? [] : this.refind(t.entry.id, [{ kind: 'text', corners: area }]) };
+  }
+  private textBox(t: Typing): number[] {
+    const v = t.text.view(), f = v.frame, out: number[] = [];
+    for (const [u, w] of [[v.left, v.top], [v.right, v.top], [v.right, v.bottom], [v.left, v.bottom]]) out.push(fromU(f, u, w), fromV(f, u, w));
+    return flatten(t.shape.toView, out);
   }
 
   /** Stores the letters of our own fonts that a text uses. */
@@ -432,15 +521,33 @@ export class Editor {
   }
 
   /** Changes how whole blocks of text look, without opening them. */
-  async restyle(id: number, ids: string[], change: StyleChange): Promise<DocInfo> {
-    const p = this.entry(id), m = this.model(p), done: { block: TextBlock; flow: Flow; frame: Frame }[] = [];
+  async restyle(id: number, ids: string[], change: StyleChange): Promise<Done> {
+    const p = this.entry(id), m = this.model(p), want = this.wanted(m, ids), done: { block: TextBlock; flow: Flow; frame: Frame }[] = [];
     for (const t of this.picked(m, ids)) {
       if (!t.block || t.block.vertical) continue;
       const s = new TextSession(this.typist, t.block, m.shape.box);
       await s.run({ do: 'all' }); await s.run({ do: 'style', change });
       done.push({ block: t.block, flow: s.flow, frame: s.frame });
     }
-    return this.edit(id, 'Change text', (e, _m, c) => { for (const d of done) { this.writeFonts(c, d.flow); replaceText(e, d.block, d.flow, d.frame); } });
+    const info = this.edit(id, 'Change text', (e, _m, c) => { for (const d of done) { this.writeFonts(c, d.flow); replaceText(e, d.block, d.flow, d.frame); } });
+    return { info, picked: this.refind(id, want) };
+  }
+
+  /** All lines of text on a page, for marking words with the mouse. */
+  lines(id: number): TextLine[] {
+    const m = this.model(this.entry(id)), v = m.shape.toView, out: TextLine[] = [];
+    m.blocks.forEach((b, block) => {
+      if (b.vertical) return;
+      const f = b.frame, at = (u: number, w: number): [number, number] => { const x = fromU(f, u, w), y = fromV(f, u, w); return [tx(v, x, y), ty(v, x, y)]; };
+      for (const l of b.lines) {
+        if (l.to <= l.from) continue;
+        const cells = b.cells.slice(l.from, l.to), [x, y] = at(l.at[0], l.v), [ax, ay] = at(l.at[0] + 1, l.v), [bx, by] = at(l.at[0], l.v + 1);
+        let up = 0, down = 0;
+        for (const c of cells) { const h = looks(c.style); up = Math.max(up, h * c.style.font.ascent); down = Math.min(down, h * c.style.font.descent); }
+        out.push({ block, x, y, dx: ax - x, dy: ay - y, ux: bx - x, uy: by - y, up, down, at: [...l.at.map((u) => u - l.at[0]), l.u1 - l.at[0]], text: cells.map((c) => c.t) });
+      }
+    });
+    return out;
   }
 
   /** Fonts found in the document, by the names people know. */
@@ -453,6 +560,16 @@ export class Editor {
   addFont(bytes: Uint8Array): string | null { const f = this.library.add(bytes); if (f) this.typist.forget(); return f?.font.style.family ?? null; }
 }
 
+/** Photos and scans stay small when they are stored the way a camera does it. */
+async function toJpeg(p: Pixels): Promise<Uint8Array | null> {
+  if (typeof OffscreenCanvas === 'undefined') return null;
+  try {
+    const c = new OffscreenCanvas(p.width, p.height);
+    c.getContext('2d')!.putImageData(new ImageData(p.data as Uint8ClampedArray<ArrayBuffer>, p.width, p.height), 0, 0);
+    return new Uint8Array(await (await c.convertToBlob({ type: 'image/jpeg', quality: 0.92 })).arrayBuffer());
+  } catch { return null; }
+}
+
 /** A page with nothing on it. */
 function emptyPage(): PageContent {
   const part = { index: 0, data: new Uint8Array(0), resources: new Dict(), from: null, start: FIRST_STATE, finish: FIRST_STATE, extra: [], missing: 0, group: false, paper: null } as unknown as Part;
@@ -460,8 +577,15 @@ function emptyPage(): PageContent {
   return { parts: [part], items: [], cut: false };
 }
 
+/** Moves a list of points: x, y, x, y ... */
+function flatten(m: Mat, p: readonly number[]): number[] {
+  const out: number[] = [];
+  for (let i = 0; i + 1 < p.length; i += 2) out.push(tx(m, p[i], p[i + 1]), ty(m, p[i], p[i + 1]));
+  return out;
+}
+
 function viewOf(t: Thing, m: Mat): ThingView {
-  const flat = (p: number[]): number[] => { const out: number[] = []; for (let i = 0; i + 1 < p.length; i += 2) out.push(tx(m, p[i], p[i + 1]), ty(m, p[i], p[i + 1])); return out; };
+  const flat = (p: number[]): number[] => flatten(m, p);
   let lines: number[][] | null = null, fills: number[][] | null = null, points = 0, stroke: number | null = null, fill: number | null = null, width: number | null = null;
   if (t.shapes.length) {
     lines = []; fills = [];

@@ -31,17 +31,19 @@ function moveText(edit: PageEdit, b: TextBlock, t: Mat, at?: Place): void {
   replaceText(edit, b, m.flow, m.frame, at);
 }
 
-/** Brings things in front of everything else, or puts them behind. */
-export function arrangeThings(edit: PageEdit, things: Thing[], to: 'front' | 'back'): void {
-  const text = drawThings(edit, things, ID, to === 'front' ? edit.end() : edit.bottom);
+/** Brings things in front of everything else, or puts them behind: at a given spot, or at the very start. */
+export function arrangeThings(edit: PageEdit, things: Thing[], to: 'front' | 'back', floor?: Place): void {
+  const at = to === 'front' ? edit.end() : floor ?? edit.bottom, text = drawThings(edit, things, ID, at);
   deleteThings(edit, things);
-  edit.insert(to === 'front' ? edit.end() : edit.bottom, text);
+  if (text) edit.insert(at, text);
+  for (const t of things) if (t.block?.vertical) moveVertical(edit, t.block, ID, at);
 }
 
 /** Draws copies of things, which may come from another page. */
 export function copyThings(edit: PageEdit, things: Thing[], t: Mat): void {
   const at = edit.end();
   edit.insert(at, drawThings(edit, things, t, at));
+  for (const x of things) if (x.block?.vertical) moveVertical(edit, x.block, t, at);
 }
 function drawThings(edit: PageEdit, things: Thing[], t: Mat, at: Place): string {
   const out: string[] = [];

@@ -19,6 +19,10 @@ Program parts
   PDFium (draws the pages) and the parts inside it .. BSD 3-clause, Apache 2.0 and others
   @embedpdf/pdfium, React, Zustand, fflate .......... MIT License
   Lucide (icons) .................................... ISC License
+  Electron (the window of the installed program) .... MIT License
+
+  Electron is not part of this project's files. The installers get it from its makers
+  (https://github.com/electron/electron) and put its own licence files next to the program.
 
 ========================================================================================
 Fonts under the SIL Open Font License 1.1

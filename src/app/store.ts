@@ -8,6 +8,7 @@ import type { FamilyId } from '../engine/fonts/library.ts';
 import { countIn } from '../engine/text/find.ts';
 import type { Mat } from '../engine/core/matrix.ts';
 import { stamp } from './canvas.ts';
+import { desktop } from './desktop.ts';
 import { ask, later, Skipped } from './engine.ts';
 import { pickFiles, readPicture, saveFile } from './files.ts';
 
@@ -21,6 +22,9 @@ interface State {
   /** The name of the file as it was opened. */
   original: string;
   practice: boolean;
+  /** Only in the installed program: where the open file lies, and where it was saved last. */
+  from: string | null;
+  kept: { id: string; name: string } | null;
   readOnly: boolean;
   warnings: Warning[];
   /** What is being waited for, in words. */
@@ -59,7 +63,7 @@ interface State {
 }
 
 export const useApp = create<State>(() => ({
-  doc: null, name: '', original: '', practice: false, readOnly: false, warnings: [], busy: null, dialog: null, toasts: [], tool: 'edit', zoom: 1.3, fit: 'width', current: 0, panel: false, finding: false,
+  doc: null, name: '', original: '', practice: false, from: null, kept: null, readOnly: false, warnings: [], busy: null, dialog: null, toasts: [], tool: 'edit', zoom: 1.3, fit: 'width', current: 0, panel: false, finding: false,
   find: { query: '', exact: false, hits: {}, at: null, busy: false }, things: {}, fields: {}, signAt: null, picked: null, pagesPicked: [], text: null, push: true, fonts: [],
   look: { family: 'sans', size: 14, color: 0 }, pen: { color: 0x1746a2, width: 2 }, marker: 0xffe45c, shape: { kind: 'rect', color: 0xc8322b, width: 2, fill: null }, signature: null,
 }));
@@ -94,46 +98,48 @@ export function run<T>(what: string, work: () => Promise<T>): Promise<T | null> 
 
 // ---- Opening and saving ------------------------------------------------------------------
 
-let waitingFile: { name: string; bytes: Uint8Array } | null = null, nextFile: File | null = null;
+let waitingFile: { name: string; bytes: Uint8Array; from: string | null } | null = null, nextFile: { file: File; from: string | null } | null = null;
 export const fileWaiting = (): string => waitingFile?.name ?? '';
 
 export async function chooseFile(): Promise<void> { const [f] = await pickFiles('application/pdf,.pdf'); if (f) await openFile(f); }
-export async function openFile(f: File): Promise<void> {
+/** Opens a file. `from` is its place on the disk, if the installed program knows it already. */
+export async function openFile(f: File, from: string | null = null): Promise<boolean> {
   if (!/\.pdf$/i.test(f.name) && f.type !== 'application/pdf') {
-    if (/^image\//.test(f.type)) { await insertPicture(f); return; }
+    if (/^image\//.test(f.type)) { await insertPicture(f); return false; }
     say(`“${f.name}” is not a PDF. Pick a file that ends in .pdf.`, { bad: true });
-    return;
+    return false;
   }
-  if (!get().practice && (get().doc?.changed || get().text?.changed)) { nextFile = f; set({ dialog: 'replace-file' }); return; }
-  await openBytes(f.name, new Uint8Array(await f.arrayBuffer()));
+  from ??= (await desktop?.place(f)) ?? null;
+  if (!get().practice && (get().doc?.changed || get().text?.changed)) { nextFile = { file: f, from }; set({ dialog: 'replace-file' }); return false; }
+  return openBytes(f.name, new Uint8Array(await f.arrayBuffer()), { from });
 }
 /** Opens the file that was picked while there were unsaved changes. */
 export async function openAnyway(): Promise<void> {
   const f = nextFile;
   nextFile = null;
   set({ dialog: null });
-  if (f) await openBytes(f.name, new Uint8Array(await f.arrayBuffer()));
+  if (f) await openBytes(f.file.name, new Uint8Array(await f.file.arrayBuffer()), { from: f.from });
 }
 
-export async function openBytes(name: string, bytes: Uint8Array, password = '', practice = false): Promise<boolean> {
+export async function openBytes(name: string, bytes: Uint8Array, { password = '', practice = false, from = null }: { password?: string; practice?: boolean; from?: string | null } = {}): Promise<boolean> {
   await endText(false);
   const answer = await run<OpenAnswer>('Opening', async () => { const a = await ask('open', bytes, password); return a.ok ? { ...a, info: await ask('showAnswers') } : a; });
   if (!answer) return false;
   if (!answer.ok) {
-    if (answer.reason === 'password') { waitingFile = { name, bytes }; set({ dialog: 'password' }); return false; }
+    if (answer.reason === 'password') { waitingFile = { name, bytes, from }; set({ dialog: 'password' }); return false; }
     say(answer.reason === 'unsupported' ? 'This PDF is locked in a way this program cannot open.' : 'This file is damaged, or it is not really a PDF. It could not be opened.', { bad: true });
     return false;
   }
   waitingFile = null;
   set({
-    doc: answer.info, name, original: name, practice, readOnly: answer.readOnly, warnings: answer.warnings, dialog: null, tool: 'edit', things: {}, fields: {}, find: { ...get().find, hits: {}, at: null }, signAt: null, picked: null, pagesPicked: [], text: null, current: 0, fit: 'width', finding: false, fonts: [],
+    doc: answer.info, name, original: name, practice, from, kept: null, readOnly: answer.readOnly, warnings: answer.warnings, dialog: null, tool: 'edit', things: {}, fields: {}, find: { ...get().find, hits: {}, at: null }, signAt: null, picked: null, pagesPicked: [], text: null, current: 0, fit: 'width', finding: false, fonts: [],
     panel: answer.info.pages.length > 1 && window.innerWidth >= 1000,
   });
   if (answer.warnings.includes('repaired')) say('This file had some damage. It was repaired while opening.');
   void later(2, undefined, 'fonts').then((fonts) => set({ fonts }), () => undefined);
   return true;
 }
-export async function tryPassword(password: string): Promise<boolean> { return waitingFile ? openBytes(waitingFile.name, waitingFile.bytes, password) : false; }
+export async function tryPassword(password: string): Promise<boolean> { return waitingFile ? openBytes(waitingFile.name, waitingFile.bytes, { password, from: waitingFile.from }) : false; }
 export async function unlock(password: string): Promise<boolean> {
   const ok = await run('Unlocking', () => ask('unlock', password));
   if (ok) set((s) => ({ readOnly: false, dialog: null, warnings: [...s.warnings.filter((w) => w !== 'locked' && w !== 'password'), 'password'] }));
@@ -142,17 +148,30 @@ export async function unlock(password: string): Promise<boolean> {
 
 /** The name for the saved copy. It never looks like the original, so nothing gets mixed up. */
 export const saveName = (s: State = get()): string => { const n = s.name.replace(/\.pdf$/i, '') || 'document'; return `${n}${s.name === s.original ? ' (edited)' : ''}.pdf`; };
-export async function save(): Promise<void> {
+/** Saves the file. The installed program asks for a place the first time, and then writes to the same place again unless it should be a new file. */
+export async function save(asNew = false): Promise<void> {
   if (!get().doc) return;
   await endText();
-  const bytes = await run('Saving', () => ask('save')), name = saveName();
+  const bytes = await run('Saving', () => ask('save')), s = get(), again = !asNew && s.kept?.name === s.name ? s.kept : null;
   if (!bytes) return;
-  const r = await saveFile(name, bytes);
-  if (r === 'cancelled') return;
-  if (r !== 'saved') { say(r.problem, { bad: true }); return; }
+  const kept = await handOver(again?.name ?? saveName(), bytes, again?.id);
+  if (!kept) return;
   const doc = await ask('markSaved');
-  set({ doc, dialog: null });
-  say(`Saved as “${name}”. Look in your downloads folder.`);
+  set({ doc, dialog: null, ...(kept.id ? { name: kept.name, kept: { id: kept.id, name: kept.name } } : {}) });
+}
+/** Gives a finished file to the person and says where it is. */
+async function handOver(name: string, bytes: Uint8Array, to: string | null = null): Promise<{ id?: string; name: string } | null> {
+  if (!desktop) {
+    const r = await saveFile(name, bytes);
+    if (r === 'saved') { say(`Saved as “${name}”. Look in your downloads folder.`); return { name }; }
+    if (r !== 'cancelled') say(r.problem, { bad: true });
+    return null;
+  }
+  const r = await desktop.save({ bytes, name, near: get().from, to });
+  if (r === 'cancelled') return null;
+  if ('problem' in r) { say(r.problem, { bad: true, action: to ? { label: 'Save as a new file', run: () => void save(true) } : undefined }); return null; }
+  say(`Saved as “${r.name}” in the folder “${r.folder}”.`, { action: { label: 'Show in folder', run: () => desktop!.show(r.id) } });
+  return r;
 }
 
 // ---- What is on the pages --------------------------------------------------------------------
@@ -275,7 +294,7 @@ export async function addPages(files: File[], after: number | null = newPlace(),
     const bytes = new Uint8Array(await f.arrayBuffer());
     let reason = '';
     const r = await pageStep('Adding pages', async () => { const a = await ask('addPdf', bytes, password, after); if (!a.ok) { reason = a.reason; return get().doc!; } return a; });
-    if (reason === 'password') { toAdd = { files: files.slice(i), after }; waitingFile = { name: f.name, bytes }; set({ dialog: 'password-add' }); return false; }
+    if (reason === 'password') { toAdd = { files: files.slice(i), after }; waitingFile = { name: f.name, bytes, from: null }; set({ dialog: 'password-add' }); return false; }
     if (reason) say(reason === 'locked' ? `The maker of “${f.name}” does not allow taking pages out of it.` : `“${f.name}” could not be read.`, { bad: true });
     if (r?.length) { all.push(...r); after = r[r.length - 1]; }
     password = '';
@@ -296,8 +315,7 @@ export async function savePages(ids: number[]): Promise<void> {
   const bytes = await run('Saving', () => ask('extract', ids)), s = get(), all = s.doc!.pages, base = s.name.replace(/\.pdf$/i, '') || 'document';
   if (!bytes) return;
   const nums = all.map((p, i) => (ids.includes(p.id) ? i + 1 : 0)).filter(Boolean), name = `${base} (${nums.length === 1 ? `page ${nums[0]}` : `pages ${nums.length <= 4 ? nums.join(', ') : `${nums[0]} to ${nums[nums.length - 1]}`}`}).pdf`;
-  const r = await saveFile(name, bytes);
-  if (r === 'saved') say(`Saved as “${name}”. Look in your downloads folder.`); else if (r !== 'cancelled') say(r.problem, { bad: true });
+  await handOver(name, bytes);
 }
 
 // ---- Forms ------------------------------------------------------------------------------------------
@@ -501,7 +519,8 @@ async function finishText(keep: boolean, select: boolean): Promise<void> {
   const t = get().text;
   if (!t) return;
   if (keep && t.changed) stamp(t);
-  set({ text: null });
+  // The words are not in the file yet, but nobody may think that everything is saved.
+  set((s) => ({ text: null, doc: s.doc && keep && t.changed ? { ...s.doc, changed: true } : s.doc }));
   await run('Finishing the text', async () => {
     const r = await ask('textClose', keep);
     if (select) await took(r, t.page); else set({ doc: r.info });

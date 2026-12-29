@@ -17,7 +17,7 @@ export function useShortcuts(): void {
       }
       if (cmd && !e.altKey) {
         const go = (f: () => void): void => { e.preventDefault(); f(); };
-        if (k === 's') { go(() => void save()); return; }
+        if (k === 's') { go(() => void save(e.shiftKey)); return; }
         if (k === 'o') { go(() => void chooseFile()); return; }
         if (k === 'f' && s.doc) { go(() => openFind(s.text?.picked)); return; }
         if (k === '=' || k === '+') { go(() => zooming.to?.(s.zoom * 1.2)); return; }

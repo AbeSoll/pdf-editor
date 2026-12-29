@@ -1,0 +1,7 @@
+{
+  "name": "pdf-editor",
+  "productName": "PDF editor",
+  "version": "1.1.0",
+  "main": "main.cjs",
+  "desktopName": "pdf-editor.desktop"
+}

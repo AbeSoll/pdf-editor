@@ -1,12 +1,14 @@
 {
   "name": "pdf-editor",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.1.0",
   "type": "module",
-  "description": "Edit any PDF in your browser: change the words, pictures and pages, sign it, fill it in, and save it. Nothing is uploaded.",
+  "description": "Edit any PDF on your laptop or in your browser: change the words, pictures and pages, sign it, fill it in, and save it. Nothing is uploaded.",
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "tsc --noEmit && vite build && node scripts/one-file.ts",
+    "program": "npm run build && node scripts/program.ts",
+    "window": "electron program",
     "typecheck": "tsc --noEmit",
     "test": "node --test tests/*.test.ts",
     "preview": "vite preview --host 127.0.0.1"
@@ -27,6 +29,7 @@
     "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "5.2.0",
+    "electron": "45.8.2",
     "typescript": "5.9.3",
     "vite": "7.3.8"
   }

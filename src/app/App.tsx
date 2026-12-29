@@ -3,6 +3,7 @@ import { useEffect, useRef } from 'react';
 import { Minus, PanelLeft, Plus, X } from 'lucide-react';
 import { Desk, zooming } from './Desk.tsx';
 import { Dialogs } from './Dialogs.tsx';
+import { obey, startFile, useWindow } from './desktop-window.ts';
 import { warmUp } from './engine.ts';
 import { prepareSaving } from './files.ts';
 import { FindBar } from './FindBar.tsx';
@@ -15,18 +16,28 @@ import { TopBar } from './TopBar.tsx';
 import { useShortcuts } from './shortcuts.ts';
 import { Tool } from './ui.tsx';
 
+/** Starts with the file the program was opened for. Without one, or if it does not open, there is something to practise on. */
+async function begin(): Promise<void> {
+  const file = await startFile();
+  if (file && await openFile(...file)) { obey(); return; }
+  await openBytes('Practice page.pdf', practicePdf(), { practice: true });
+  if (file) void openFile(...file);
+  obey();
+}
+
 export function App() {
   const doc = useApp((s) => s.doc), panel = useApp((s) => s.panel), finding = useApp((s) => s.finding), first = useRef(true);
   useShortcuts();
+  useWindow();
   useEffect(() => {
     if (!first.current) return;
     first.current = false;
     warmUp();
     void prepareSaving();
-    void openBytes('Practice page.pdf', practicePdf(), '', true);
+    void begin();
   }, []);
   useEffect(() => {
-    const leave = (e: BeforeUnloadEvent): void => { if (get().doc?.changed && !get().practice) e.preventDefault(); };
+    const leave = (e: BeforeUnloadEvent): void => { const s = get(); if ((s.doc?.changed || s.text?.changed) && !s.practice) e.preventDefault(); };
     const over = (e: DragEvent): void => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); };
     const drop = (e: DragEvent): void => { if (e.defaultPrevented) return; const f = e.dataTransfer?.files[0]; if (f) { e.preventDefault(); void openFile(f); } };
     window.addEventListener('beforeunload', leave); window.addEventListener('dragover', over); window.addEventListener('drop', drop);

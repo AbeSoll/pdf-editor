@@ -1,6 +1,7 @@
 // File name, undo, find, save.
-import { CircleQuestionMark, Download, FolderOpen, Redo2, Search, Undo2 } from 'lucide-react';
+import { CircleQuestionMark, Download, FolderOpen, Redo2, Save, Search, Undo2 } from 'lucide-react';
 import { useEffect, useRef } from 'react';
+import { desktop } from './desktop.ts';
 import { chooseFile, redo, save, set, undo, useApp } from './store.ts';
 import { Tool } from './ui.tsx';
 
@@ -28,7 +29,7 @@ export function TopBar() {
       <Tool text icon={<Search size={20} />} label="Find" className="find-btn" on={finding} disabled={!doc} onClick={() => set({ finding: !finding })} />
       <Tool icon={<CircleQuestionMark size={20} />} label="Help" onClick={() => set({ dialog: 'help' })} />
       <claude-share />
-      <button type="button" className="btn wide save" disabled={!doc} onClick={() => void save()}><Download size={20} /><span>Save PDF</span></button>
+      <button type="button" className="btn wide save" disabled={!doc} onClick={() => void save()}>{desktop ? <Save size={20} /> : <Download size={20} />}<span>Save PDF</span></button>
     </header>
   );
 }

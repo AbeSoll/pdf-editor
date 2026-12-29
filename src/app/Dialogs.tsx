@@ -51,6 +51,8 @@ const HOW: [string, string][] = [
   ['Change words', 'Click the words and type. Press “Done” or click somewhere else when you are finished.'],
   ['Move text', 'Click the text, then drag its frame. Pull the bars at the sides to make it wider or narrower.'],
   ['Pictures and shapes', 'Click once to pick it up. Drag to move, pull a corner to resize, pull the round handle to turn it.'],
+  ['Forms', 'Boxes that can be filled in are light blue. Click one and type. Press Tab to go to the next one.'],
+  ['Find and replace', 'Press “Find”, type the words to look for and the new words, then press “Replace” or “Replace all”.'],
   ['Pages', 'Press “Page 1 of …” to see all pages. Drag them to change the order, or click one to turn, copy or delete it.'],
   ['Several things at once', 'Drag a box around them, or hold Shift and click each one.'],
   ['Small steps', 'Use the arrow keys to move something a tiny bit. Hold Shift for bigger steps.'],

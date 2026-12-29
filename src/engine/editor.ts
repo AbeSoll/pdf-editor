@@ -5,22 +5,27 @@ import { arrangeThings, copyThings, deleteThings, moveThings, recolor, type Shap
 import { colorAround, eraseArea, type Pixels } from './content/erase.ts';
 import { PageEdit } from './content/patch.ts';
 import { addBlank, bringPages, copyPages, deletePages, movePages, turnPages } from './pages.ts';
-import { FIRST_STATE, layers, readContent, type Image, type PageContent, type Part } from './content/read.ts';
+import { emptyPage, layers, readContent, type Image, type PageContent } from './content/read.ts';
 import { findThings, type Thing } from './content/things.ts';
+import { dressForms, fieldsOn, fillField, type FieldValue, type FieldView } from './forms/fields.ts';
 import { Doc, type Change, type DocState, type PageEntry, type PageShape } from './core/doc.ts';
 import { boxOf, growth, ID, invert, mul, tx, ty, type Box, type Mat } from './core/matrix.ts';
 import { asDict, asNum, Dict, Name, PdfError } from './core/objects.ts';
 import { FontShelf, Library, shownName, type FamilyId } from './fonts/library.ts';
 import { type OpenResult, Pdfium, type PdfiumDoc, type Picture } from './render/pdfium.ts';
 import { findBlocks } from './text/blocks.ts';
-import { areaOf, emitText, replaceText } from './text/emit.ts';
+import { areaOf, emitText, replaceText, storeFonts } from './text/emit.ts';
 import { type Flow } from './text/flow.ts';
 import { fromU, fromV, looks, style, toU, toV, type Frame, type Style, type TextBlock } from './text/model.ts';
+import { areasOf, findIn } from './text/find.ts';
 import { TextSession, type Command, type LookView } from './text/session.ts';
 import { Typist, type StyleChange } from './text/typing.ts';
 
 export type { Picture } from './render/pdfium.ts';
 export type { LookView } from './text/session.ts';
+export type { FieldValue, FieldView } from './forms/fields.ts';
+/** Some found words: an area for every line they stand on. Fixed ones can be seen but not changed. */
+export interface FoundView { areas: number[][]; fixed: boolean }
 
 export interface PageInfo { id: number; rev: number; width: number; height: number }
 export interface DocInfo {
@@ -139,7 +144,7 @@ export class Editor {
     this.shelf = new FontShelf(() => doc.newNum());
     this.typist = new Typist(doc, this.library, this.shelf);
     this.saved = doc.state;
-    if (doc.state.pages.length === r.doc.pageCount) doc.state.pages.forEach((p, i) => this.untouched.set(p.rev, i));
+    if (doc.state.pages.length === r.doc.pageCount) doc.state.pages.forEach((p, i) => { if (!doc.hasBoxes(p.num)) this.untouched.set(p.rev, i); });
     const form = asDict(doc, doc.catalog.get('AcroForm'));
     if (asNum(doc, form?.get('SigFlags'), 0) & 1) warnings.push('signed');
     if (form?.has('XFA') && doc.catalog.get('NeedsRendering') === true) warnings.push('xfa');
@@ -371,6 +376,57 @@ export class Editor {
     return { info: this.edit(id, 'Paste', (e) => copyThings(e, this.picked(c.model, c.ids), move)), picked: this.refind(id, want) };
   }
 
+  // ---- Find and replace -----------------------------------------------------------------------
+
+  /** Where some words stand on a page. */
+  findOn(id: number, query: string, exact: boolean): FoundView[] {
+    const m = this.model(this.entry(id)), v = m.shape.toView;
+    return m.blocks.flatMap((b) => findIn(b, query, exact).map((h) => ({ areas: areasOf(b, h.from, h.to).map((q) => flatten(v, q)), fixed: b.vertical || b.invisible })));
+  }
+  /** Writes other words in place of the found ones, all in one step. With `only`, just that one on the page. */
+  async replaceFound(ids: number[], query: string, words: string, exact: boolean, only: number | null): Promise<{ info: DocInfo; done: number; left: number; missing: string[] }> {
+    const c = this.doc.change(), missing: string[] = [];
+    let done = 0, left = 0;
+    for (const id of ids) {
+      const p = this.entry(id), m = this.model(p), news: { block: TextBlock; text: TextSession }[] = [];
+      let n = 0;
+      for (const b of m.blocks) {
+        const hits = findIn(b, query, exact).filter(() => { const k = n++; return only === null || k === only; });
+        if (!hits.length) continue;
+        if (b.vertical || b.invisible) { left += hits.length; continue; }
+        const text = new TextSession(this.typist, b, m.shape.box);
+        for (const h of hits.reverse()) { // from the back, so the places of the others stay right
+          const say = h.pre + words + h.post;
+          await text.run({ do: 'select', from: h.from, to: h.to });
+          await text.run(say ? { do: 'insert', text: say } : { do: 'delete', unit: 'back' });
+        }
+        missing.push(...text.missing);
+        done += hits.length;
+        news.push({ block: b, text });
+      }
+      if (!news.length) continue;
+      const e = new PageEdit(c, p.num, m.content);
+      for (const { block, text } of news) { this.writeFonts(c, text.flow); replaceText(e, block, text.empty ? null : text.flow, text.frame); }
+      e.finish();
+    }
+    return { info: done ? this.apply(c, done > 1 ? 'Replace words' : 'Replace word', ids[0]) : this.info(), done, left, missing };
+  }
+
+  // ---- Forms ----------------------------------------------------------------------------
+
+  /** The boxes to fill in on a page. */
+  fields(id: number): FieldView[] { const p = this.entry(id); return fieldsOn(this.doc, this.doc.root, this.doc.page(p.num), p.num, this.shape(p).toView); }
+  async fill(id: number, field: number, value: FieldValue): Promise<DocInfo> {
+    const c = this.doc.change();
+    return (await fillField(c, this.typist, this.entry(id).num, field, value)) ? this.apply(c, 'Fill in', id) : this.info();
+  }
+  /** Some files hold answers without a picture of them. They get one when the file is opened. */
+  async showAnswers(): Promise<DocInfo> {
+    const c = this.doc.change();
+    if (await dressForms(c, this.typist)) { this.doc.apply(c); this.saved = this.doc.state; }
+    return this.info();
+  }
+
   // ---- New things ----------------------------------------------------------------------
 
   private flat(shape: PageShape): (p: number[]) => number[] {
@@ -558,24 +614,7 @@ export class Editor {
     return flatten(t.shape.toView, out);
   }
 
-  /** Stores the letters of our own fonts that a text uses. */
-  writeFonts(c: Change, flow: Flow): void {
-    const used = new Map<Style, Set<number>>();
-    for (const x of flow.cells) {
-      if (!x.code || x.code.length !== 2) continue;
-      let s = used.get(x.style);
-      if (!s) used.set(x.style, s = new Set());
-      s.add(x.code[0] * 256 + x.code[1]);
-    }
-    const all = new Map<ReturnType<FontShelf['faceOf']>, Set<number>>();
-    for (const [s, codes] of used) {
-      const face = this.shelf.faceOf(s.fontObj);
-      if (!face) continue;
-      const have = all.get(face);
-      if (have) for (const g of codes) have.add(g); else all.set(face, new Set(codes));
-    }
-    for (const [face, codes] of all) if (face) this.shelf.write(c, face, codes);
-  }
+  private writeFonts(c: Change, flow: Flow): void { storeFonts(c, this.shelf, flow); }
 
   /** Changes how whole blocks of text look, without opening them. */
   async restyle(id: number, ids: string[], change: StyleChange): Promise<Done> {
@@ -625,13 +664,6 @@ async function toJpeg(p: Pixels): Promise<Uint8Array | null> {
     c.getContext('2d')!.putImageData(new ImageData(p.data as Uint8ClampedArray<ArrayBuffer>, p.width, p.height), 0, 0);
     return new Uint8Array(await (await c.convertToBlob({ type: 'image/jpeg', quality: 0.92 })).arrayBuffer());
   } catch { return null; }
-}
-
-/** A page with nothing on it. */
-function emptyPage(): PageContent {
-  const part = { index: 0, data: new Uint8Array(0), resources: new Dict(), from: null, start: FIRST_STATE, finish: FIRST_STATE, extra: [], missing: 0, group: false, paper: null } as unknown as Part;
-  part.root = { part, parent: null, start: 0, end: 0, closed: true, outside: FIRST_STATE };
-  return { parts: [part], items: [], cut: false };
 }
 
 /** Moves a list of points: x, y, x, y ... */

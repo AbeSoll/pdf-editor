@@ -600,3 +600,10 @@ export function layers(r: Resolver, catalog: Dict): (oc: Obj | undefined) => boo
     return p === 'AllOn' ? states.every(Boolean) : p === 'AnyOff' ? states.some((v) => !v) : p === 'AllOff' ? states.every((v) => !v) : states.some(Boolean);
   };
 }
+
+/** A page with nothing on it. */
+export function emptyPage(): PageContent {
+  const part = { index: 0, data: new Uint8Array(0), resources: new Dict(), from: null, start: FIRST_STATE, finish: FIRST_STATE, extra: [], missing: 0, group: false, paper: null } as unknown as Part;
+  part.root = { part, parent: null, start: 0, end: 0, closed: true, outside: FIRST_STATE };
+  return { parts: [part], items: [], cut: false };
+}

@@ -4,6 +4,8 @@ import { drawScale, MOST, paint, papers } from './canvas.ts';
 import type { Spot } from './Desk.tsx';
 import { EditLayer } from './EditLayer.tsx';
 import { later, Skipped } from './engine.ts';
+import { FieldLayer } from './FieldLayer.tsx';
+import { Hits } from './FindBar.tsx';
 import { InkLayer } from './InkLayer.tsx';
 import { loadThings, useApp } from './store.ts';
 import { TextLayer } from './TextLayer.tsx';
@@ -38,7 +40,8 @@ export function PageView({ spot, seen, zoom, window: win }: { spot: Spot; seen: 
       <canvas ref={canvas} className="paper" />
       {win && w * h * density() ** 2 > MOST && !typing && <Sharp page={page.id} rev={page.rev} scale={zoom * density()} zoom={zoom} win={win} w={w} h={h} />}
       {!readOnly && (tool === 'edit' ? <EditLayer spot={spot} zoom={zoom} drawn={drawn.rev} /> : <InkLayer spot={spot} zoom={zoom} drawn={drawn.rev} />)}
-      {typing && <TextLayer spot={spot} zoom={zoom} />}
+      {!readOnly && tool === 'edit' && <FieldLayer spot={spot} zoom={zoom} drawn={drawn.rev} />}
+      {typing ? <TextLayer spot={spot} zoom={zoom} /> : <Hits page={page} zoom={zoom} />}
       {!drawn.rev && <span className="wait" aria-hidden="true" />}
     </div>
   );

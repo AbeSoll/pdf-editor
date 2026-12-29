@@ -5,6 +5,7 @@ import { Desk, zooming } from './Desk.tsx';
 import { Dialogs } from './Dialogs.tsx';
 import { warmUp } from './engine.ts';
 import { prepareSaving } from './files.ts';
+import { FindBar } from './FindBar.tsx';
 import { Options } from './Options.tsx';
 import { PagesPanel } from './PagesPanel.tsx';
 import { practicePdf } from './practice.ts';
@@ -15,7 +16,7 @@ import { useShortcuts } from './shortcuts.ts';
 import { Tool } from './ui.tsx';
 
 export function App() {
-  const doc = useApp((s) => s.doc), panel = useApp((s) => s.panel), first = useRef(true);
+  const doc = useApp((s) => s.doc), panel = useApp((s) => s.panel), finding = useApp((s) => s.finding), first = useRef(true);
   useShortcuts();
   useEffect(() => {
     if (!first.current) return;
@@ -39,6 +40,7 @@ export function App() {
       {panel && doc && <PagesPanel />}
       <main className="work">
         <Strips />
+        {finding && doc && <FindBar />}
         <Desk />
         <Corner />
         <Busy />

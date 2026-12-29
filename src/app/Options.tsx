@@ -14,6 +14,7 @@ const SHAPES: [ShapeKind, string][] = [['rect', 'Box'], ['ellipse', 'Circle'], [
 
 export function Options() {
   const tool = useApp((s) => s.tool), text = useApp((s) => s.text), picked = useApp((s) => s.picked), readOnly = useApp((s) => s.readOnly), pages = useApp((s) => s.panel && s.pagesPicked.length > 0);
+  const form = useApp((s) => !!s.doc && !!s.fields[s.doc.pages[s.current]?.rev]?.length);
   useApp((s) => s.things);
   if (readOnly) return <div className="options"><p className="hint">You can look at this file, but it is locked against changes.</p></div>;
   if (text) return <TextOptions />;
@@ -22,7 +23,7 @@ export function Options() {
   if (tool === 'draw') return <PenOptions />;
   if (tool === 'highlight') return <MarkerOptions />;
   if (tool === 'shape') return <ShapeOptions />;
-  const hint = { edit: 'Click any words to change them. Click a picture or shape to move, resize or delete it.', text: 'Click where the new text should go, then type.', erase: 'Drag a box around what should disappear. It is really removed, not just covered.' }[tool];
+  const hint = { edit: form ? 'Click a blue box to fill it in. Click any other words, picture or shape to change it.' : 'Click any words to change them. Click a picture or shape to move, resize or delete it.', text: 'Click where the new text should go, then type.', erase: 'Drag a box around what should disappear. It is really removed, not just covered.' }[tool];
   return <div className="options"><p className="hint">{hint}</p>{tool !== 'edit' && <Done />}</div>;
 }
 

@@ -2,7 +2,9 @@
 import { matText, samePaint, type PageEdit, type Place } from '../content/patch.ts';
 import { boxOf, growth, ID, invert, mul, type Box, type Mat } from '../core/matrix.ts';
 import { encodeText } from '../core/bytes.ts';
+import type { Change } from '../core/doc.ts';
 import { hexText, num, stringText } from '../core/writer.ts';
+import type { FontShelf } from '../fonts/library.ts';
 import { layOut, type Flow, type LaidLine, type Layout } from './flow.ts';
 import { frameMat, isBlank, noteOf, TEXT_MARK, type Cell, type Frame, type Rule, type Style, type TextBlock } from './model.ts';
 
@@ -11,7 +13,7 @@ export const areaOf = (f: Frame, l: Layout): Box => boxOf(frameMat(f), [l.u0, l.
 
 const LETTERS: Record<string, string> = { left: 'L', center: 'C', right: 'R', justify: 'J' };
 
-export function emitText(edit: PageEdit, p: Place, frame: Frame, f: Flow, lay: Layout): string {
+export function emitText(edit: PageEdit, p: Place, frame: Frame, f: Flow, lay: Layout, notes = true): string {
   const back = invert(p.state.ctm) ?? ID, toContent = mul(frameMat(frame), back);
   const o = p.state;
   let out = '', last: Style | null = null, size = -1, font: unknown = null;
@@ -41,7 +43,7 @@ export function emitText(edit: PageEdit, p: Place, frame: Frame, f: Flow, lay: L
       out += `${stringText(Uint8Array.from(bytes))}] TJ\n`;
     };
     // Some fonts do not say which letters they hold; then the page has to.
-    const odd = !s.twins && cells.some((c) => c.t !== '\ufffd' && s.font.text(codeNumber(c.code!), c.code!.length) !== c.t);
+    const odd = notes && !s.twins && cells.some((c) => c.t !== '\ufffd' && s.font.text(codeNumber(c.code!), c.code!.length) !== c.t);
     if (s !== last) {
       if (s.fontObj !== font || s.size !== size) { out += `${edit.name(p.part, 'Font', s.fontObj ?? s.font.dict)} ${num(s.size, 4)} Tf `; font = s.fontObj; size = s.size; }
       if (s.mode !== mode) { out += `${s.mode} Tr `; mode = s.mode; }
@@ -86,14 +88,34 @@ export function emitText(edit: PageEdit, p: Place, frame: Frame, f: Flow, lay: L
       text += `${num(b.u0, 4)} ${num(b.v + b.rule.dv - b.rule.thick / 2, 4)} ${num(b.u1 - b.u0, 4)} ${num(b.rule.thick, 4)} re f\n`;
     }
   }
+  if (!notes) return `q ${text}\nQ`;
   // Notes for later edits: what belongs together and where lines may wrap.
   const paras: number[] = [];
   for (const c of f.cells) if (c.t === '\n') paras.push(c.para?.first ?? 0, c.para?.left ?? 0);
   paras.push(f.para.first, f.para.left);
   const n = (v: number[]): string => v.map((x) => num(x, 3)).join(' ');
   const twins = f.cells.some((c) => c.style.twins);
-  const notes = twins ? '' : `<</A /${LETTERS[f.align]} /E [${n([f.left, f.right ?? -1e6, f.axis])}] /D ${num(f.lead, 4)} /N [${counts.join(' ')}] /S [${lay.lines.map((l) => (l.soft ? 1 : 0)).join(' ')}] /V [${n(lay.lines.map((l) => l.v))}] /P [${n(paras)}] /F [${n([frame.c, frame.s, frame.flip])}]>>`;
-  return `/${TEXT_MARK} ${notes ? `${notes} BDC` : 'BMC'}\nq ${text}\nQ EMC`;
+  const shape = twins ? '' : `<</A /${LETTERS[f.align]} /E [${n([f.left, f.right ?? -1e6, f.axis])}] /D ${num(f.lead, 4)} /N [${counts.join(' ')}] /S [${lay.lines.map((l) => (l.soft ? 1 : 0)).join(' ')}] /V [${n(lay.lines.map((l) => l.v))}] /P [${n(paras)}] /F [${n([frame.c, frame.s, frame.flip])}]>>`;
+  return `/${TEXT_MARK} ${shape ? `${shape} BDC` : 'BMC'}\nq ${text}\nQ EMC`;
+}
+
+/** Stores the letters of our own fonts that a text uses. */
+export function storeFonts(c: Change, shelf: FontShelf, flow: Flow): void {
+  const used = new Map<Style, Set<number>>();
+  for (const x of flow.cells) {
+    if (!x.code || x.code.length !== 2) continue;
+    let s = used.get(x.style);
+    if (!s) used.set(x.style, s = new Set());
+    s.add(x.code[0] * 256 + x.code[1]);
+  }
+  const all = new Map<ReturnType<FontShelf['faceOf']>, Set<number>>();
+  for (const [s, codes] of used) {
+    const face = shelf.faceOf(s.fontObj);
+    if (!face) continue;
+    const have = all.get(face);
+    if (have) for (const g of codes) have.add(g); else all.set(face, new Set(codes));
+  }
+  for (const [face, codes] of all) if (face) shelf.write(c, face, codes);
 }
 
 /** Hyphens of split words are only drawn at the end of a line. */

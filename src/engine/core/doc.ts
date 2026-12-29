@@ -97,6 +97,8 @@ export class Doc implements Resolver {
   }
 
   shape(num: number): PageShape { return shapeOf(this, this.page(num)); }
+  /** Whether a page has form boxes: those have to be drawn in a special way. */
+  hasBoxes(num: number): boolean { return !!asArray(this, this.page(num).get('Annots'))?.some((o) => { const d = asDict(this, o); return asName(this, d?.get('Subtype')) === 'Widget' && d!.has('AP'); }); }
 
   /** Starts a change. Nothing happens to the document until the change is applied. */
   change(): Change { return new Change(this); }
@@ -141,7 +143,15 @@ export class Doc implements Resolver {
     const catalog = asDict(r, this.root) ?? new Dict();
     const form = asDict(r, catalog.get('AcroForm'));
     const keep = new Dict();
-    for (const k of ['MediaBox', 'CropBox', 'Rotate', 'Resources', 'Contents', 'Annots', 'Group', 'UserUnit']) keep.set(k, page.get(k));
+    for (const k of ['MediaBox', 'CropBox', 'Rotate', 'Resources', 'Contents', 'Group', 'UserUnit']) keep.set(k, page.get(k));
+    // The drawing engine leaves form boxes out, so here they pretend to be stamps.
+    const annots = asArray(r, page.get('Annots'))?.map((o) => {
+      const d = asDict(r, o);
+      if (!d || asName(r, d.get('Subtype')) !== 'Widget') return o;
+      const n = asDict(r, d.get('AP'))?.get('N'), look = asStream(r, n) ? n : asDict(r, n)?.get(asName(r, d.get('AS')) ?? '');
+      return Dict.of({ Type: Name.of('Annot'), Subtype: Name.of('Stamp'), Rect: d.get('Rect'), F: d.get('F'), OC: d.get('OC'), AP: Dict.of({ N: look }) });
+    });
+    if (annots?.length) keep.set('Annots', annots);
     const temp = new Map<number, Obj>([
       [base, Dict.of({
         Type: Name.of('Catalog'), Pages: new Ref(base + 1), OCProperties: catalog.get('OCProperties'),

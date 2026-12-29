@@ -1,6 +1,7 @@
 // Keys that work everywhere, as long as nothing is being typed.
 import { useEffect } from 'react';
 import { zooming } from './Desk.tsx';
+import { openFind } from './FindBar.tsx';
 import { canPaste, chooseFile, copyPicked, deletePages, get, insertPicture, movePicked, pasteText, pasteThings, pick, pickPages, redo, removePicked, save, set, shiftPages, undo } from './store.ts';
 
 const typingIn = (e: Event): boolean => { const t = e.target as HTMLElement; return !!t.closest?.('input:not([type=checkbox]):not([type=color]), textarea, select, [contenteditable]') && !t.classList.contains('keys'); };
@@ -13,7 +14,7 @@ export function useShortcuts(): void {
         const go = (f: () => void): void => { e.preventDefault(); f(); };
         if (k === 's') { go(() => void save()); return; }
         if (k === 'o') { go(() => void chooseFile()); return; }
-        if (k === 'f') { go(() => set({ finding: true })); return; }
+        if (k === 'f' && s.doc) { go(() => openFind(s.text?.picked)); return; }
         if (k === '=' || k === '+') { go(() => zooming.to?.(s.zoom * 1.2)); return; }
         if (k === '-') { go(() => zooming.to?.(s.zoom / 1.2)); return; }
         if (k === '0') { go(() => set({ fit: 'width' })); return; }
@@ -27,7 +28,7 @@ export function useShortcuts(): void {
         return;
       }
       if (typingIn(e) || s.text || s.dialog) return;
-      if (e.key === 'Escape') { if (s.picked) void pick(0, []); else if (s.pagesPicked.length) set({ pagesPicked: [] }); else if (s.tool !== 'edit') set({ tool: 'edit' }); return; }
+      if (e.key === 'Escape') { if (s.finding) set({ finding: false }); else if (s.picked) void pick(0, []); else if (s.pagesPicked.length) set({ pagesPicked: [] }); else if (s.tool !== 'edit') set({ tool: 'edit' }); return; }
       if (!s.picked && s.pagesPicked.length && !s.readOnly && document.activeElement?.closest('.pages')) {
         if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); void deletePages(s.pagesPicked); }
         if (e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) { e.preventDefault(); void shiftPages(s.pagesPicked, e.key === 'ArrowUp' ? -1 : 1); }

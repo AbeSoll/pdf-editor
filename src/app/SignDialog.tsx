@@ -9,7 +9,7 @@ import { css, Modal } from './ui.tsx';
 type Way = 'draw' | 'type' | 'photo';
 const INKS: [number, string][] = [[0x12222b, 'Black'], [0x1746a2, 'Blue']];
 const HANDS: [FamilyId, string, string][] = [['script', 'GreatVibes-Regular.ttf', 'Elegant'], ['pen', 'HomemadeApple-Regular.ttf', 'Pen'], ['hand', 'Caveat-Regular.ttf', 'Simple']];
-const close = (): void => set({ dialog: null });
+const close = (): void => set({ dialog: null, signAt: null });
 
 export function SignDialog() {
   const [way, setWay] = useState<Way>('draw'), [color, setColor] = useState(INKS[1][0]);

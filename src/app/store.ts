@@ -1,10 +1,11 @@
 // What the screens show, and everything a person can do.
 import { create } from 'zustand';
-import type { DocInfo, LookView, NewLook, OpenAnswer, PageInfo, TextCommand, TextUi, ThingView, Warning } from '../engine/editor.ts';
+import type { DocInfo, FieldValue, FieldView, FoundView, LookView, NewLook, OpenAnswer, PageInfo, TextCommand, TextUi, ThingView, Warning } from '../engine/editor.ts';
 import type { Ink, PictureData, ShapeKind } from '../engine/content/add.ts';
 import type { ShapeLook } from '../engine/content/moves.ts';
 import type { StyleChange } from '../engine/text/typing.ts';
 import type { FamilyId } from '../engine/fonts/library.ts';
+import { countIn } from '../engine/text/find.ts';
 import type { Mat } from '../engine/core/matrix.ts';
 import { stamp } from './canvas.ts';
 import { ask, later, Skipped } from './engine.ts';
@@ -34,7 +35,13 @@ interface State {
   current: number;
   panel: boolean;
   finding: boolean;
+  /** Found words by page version; `at` is the one being shown: page and place in its list. */
+  find: { query: string; exact: boolean; hits: Record<number, FoundView[]>; at: [number, number] | null; busy: boolean };
   things: Record<number, ThingView[]>;
+  /** Boxes to fill in, by page version. */
+  fields: Record<number, FieldView[]>;
+  /** The signature box that was clicked. */
+  signAt: { page: number; corners: number[] } | null;
   picked: Picked | null;
   /** Pages picked in the list of pages. */
   pagesPicked: number[];
@@ -51,7 +58,7 @@ interface State {
 
 export const useApp = create<State>(() => ({
   doc: null, name: '', original: '', practice: false, readOnly: false, warnings: [], busy: null, dialog: null, toasts: [], tool: 'edit', zoom: 1.3, fit: 'width', current: 0, panel: false, finding: false,
-  things: {}, picked: null, pagesPicked: [], text: null, fonts: [],
+  find: { query: '', exact: false, hits: {}, at: null, busy: false }, things: {}, fields: {}, signAt: null, picked: null, pagesPicked: [], text: null, fonts: [],
   look: { family: 'sans', size: 14, color: 0 }, pen: { color: 0x1746a2, width: 2 }, marker: 0xffe45c, shape: { kind: 'rect', color: 0xc8322b, width: 2, fill: null }, signature: null,
 }));
 export const get = useApp.getState, set = useApp.setState;
@@ -108,7 +115,7 @@ export async function openAnyway(): Promise<void> {
 
 export async function openBytes(name: string, bytes: Uint8Array, password = '', practice = false): Promise<boolean> {
   await endText(false);
-  const answer = await run<OpenAnswer>('Opening', () => ask('open', bytes, password));
+  const answer = await run<OpenAnswer>('Opening', async () => { const a = await ask('open', bytes, password); return a.ok ? { ...a, info: await ask('showAnswers') } : a; });
   if (!answer) return false;
   if (!answer.ok) {
     if (answer.reason === 'password') { waitingFile = { name, bytes }; set({ dialog: 'password' }); return false; }
@@ -117,7 +124,7 @@ export async function openBytes(name: string, bytes: Uint8Array, password = '', 
   }
   waitingFile = null;
   set({
-    doc: answer.info, name, original: name, practice, readOnly: answer.readOnly, warnings: answer.warnings, dialog: null, tool: 'edit', things: {}, picked: null, pagesPicked: [], text: null, current: 0, fit: 'width', finding: false, fonts: [],
+    doc: answer.info, name, original: name, practice, readOnly: answer.readOnly, warnings: answer.warnings, dialog: null, tool: 'edit', things: {}, fields: {}, find: { ...get().find, hits: {}, at: null }, signAt: null, picked: null, pagesPicked: [], text: null, current: 0, fit: 'width', finding: false, fonts: [],
     panel: answer.info.pages.length > 1 && window.innerWidth >= 1000,
   });
   if (answer.warnings.includes('repaired')) say('This file had some damage. It was repaired while opening.');
@@ -155,11 +162,10 @@ export async function loadThings(id: number, rev: number): Promise<void> {
   if (get().things[rev] || asked.has(rev)) return;
   asked.add(rev);
   try {
-    const list = await later(5, () => pageOf(id)?.rev !== rev, 'things', id);
-    if (pageOf(id)?.rev === rev) set((s) => {
-      const live = new Set(s.doc?.pages.map((p) => p.rev)), things: Record<number, ThingView[]> = { [rev]: list };
-      for (const [k, v] of Object.entries(s.things)) if (live.has(Number(k))) things[Number(k)] = v;
-      return { things };
+    const gone = (): boolean => pageOf(id)?.rev !== rev, list = await later(5, gone, 'things', id), boxes = await later(5, gone, 'fields', id);
+    if (!gone()) set((s) => {
+      const live = new Set(s.doc?.pages.map((p) => p.rev)), keep = <T,>(old: Record<number, T>, fresh: T): Record<number, T> => ({ ...Object.fromEntries(Object.entries(old).filter(([k]) => live.has(Number(k)))), [rev]: fresh });
+      return { things: keep(s.things, list), fields: keep(s.fields, boxes) };
     });
   } catch (e) { if (!(e instanceof Skipped)) console.error(e); } finally { asked.delete(rev); }
 }
@@ -288,6 +294,71 @@ export async function savePages(ids: number[]): Promise<void> {
   if (r === 'saved') say(`Saved as “${name}”. Look in your downloads folder.`); else if (r !== 'cancelled') say(r.problem, { bad: true });
 }
 
+// ---- Forms ------------------------------------------------------------------------------------------
+
+export async function fillIn(page: number, field: number, value: FieldValue): Promise<boolean> {
+  await endText();
+  return !!(await run('Filling in', async () => { set({ doc: await ask('fill', page, field, value) }); return true; }));
+}
+
+// ---- Find and replace ---------------------------------------------------------------------------------
+
+let round = 0;
+/** Looks for words on all pages, starting with the one on the screen. Pages that were searched already are left out. */
+export async function search(query = get().find.query, exact = get().find.exact): Promise<void> {
+  const mine = ++round, old = get().find, fresh = query !== old.query || exact !== old.exact, all = get().doc?.pages ?? [], from = get().current;
+  set({ find: { query, exact, hits: fresh ? {} : old.hits, at: fresh ? null : old.at, busy: !!query.trim() } });
+  if (query.trim()) for (const p of [...all.slice(from), ...all.slice(0, from)]) {
+    if (get().find.hits[p.rev]) continue;
+    let list: FoundView[];
+    try { list = await later(4, () => mine !== round, 'findOn', p.id, query, exact); } catch (e) { if (mine !== round) return; console.error(e); list = []; }
+    if (mine !== round) return;
+    set((s) => ({ find: { ...s.find, hits: { ...s.find.hits, [p.rev]: list } } }));
+    if (!get().find.at && list.length) showFound(p.id, 0);
+  }
+  if (mine === round) set((s) => ({ find: { ...s.find, busy: false } }));
+}
+/** All found words in the order of the pages. */
+export const foundList = (pages: readonly PageInfo[], hits: State['find']['hits']): [number, number][] => pages.flatMap((p) => (hits[p.rev] ?? []).map((_, n): [number, number] => [p.id, n]));
+function showFound(page: number, n: number): void {
+  set((s) => ({ find: { ...s.find, at: [page, n] } }));
+  const a = get().find.hits[pageOf(page)?.rev ?? 0]?.[n]?.areas[0];
+  if (a) view.show?.(page, Math.min(a[1], a[3], a[5], a[7]));
+}
+export function stepFound(by: 1 | -1): void {
+  const { doc, find } = get(), list = foundList(doc?.pages ?? [], find.hits), { at } = find;
+  if (!list.length) return;
+  let i = at ? list.findIndex(([p, n]) => p === at[0] && n === at[1]) : -1;
+  if (i < 0) i = by > 0 ? -1 : list.length; 
+  showFound(...list[(i + by + list.length) % list.length]);
+}
+const FIXED = 'These words are part of a scanned picture or run from top to bottom, so they cannot be replaced here.';
+export async function replaceFound(words: string): Promise<void> {
+  const { find: { at, query, exact, hits } } = get(), here = at && hits[pageOf(at[0])?.rev ?? 0]?.[at[1]];
+  if (!at || !here) { stepFound(1); return; }
+  if (here.fixed) { say(FIXED, { bad: true }); return; }
+  await endText();
+  await run('Replacing', async () => {
+    const r = await ask('replaceFound', [at[0]], query, words, exact, at[1]), list = await ask('findOn', at[0], query, exact), rev = r.info.pages.find((p) => p.id === at[0])!.rev;
+    set((s) => ({ doc: r.info, picked: null, find: { ...s.find, hits: { ...s.find.hits, [rev]: list } } }));
+    if (r.missing.length) say(notAvailable(r.missing), { bad: true });
+    // On to the next one. The new words may hold the old ones: those are left behind.
+    const next = at[1] + countIn(words, query, exact), all = foundList(r.info.pages, get().find.hits), order = r.info.pages.findIndex((p) => p.id === at[0]);
+    const to = all.find(([p, n]) => { const o = r.info.pages.findIndex((x) => x.id === p); return o > order || (o === order && n >= next); }) ?? all[0];
+    if (to) showFound(...to); else { set((s) => ({ find: { ...s.find, at: null } })); say('That was the last one.'); }
+  });
+}
+export async function replaceEverywhere(words: string): Promise<void> {
+  const { doc, find: { query, exact, hits } } = get(), ids = (doc?.pages ?? []).filter((p) => hits[p.rev]?.some((h) => !h.fixed)).map((p) => p.id);
+  if (!ids.length) { if (foundList(doc?.pages ?? [], hits).length) say(FIXED, { bad: true }); return; }
+  await endText();
+  const r = await run('Replacing', () => ask('replaceFound', ids, query, words, exact, null));
+  if (!r) return;
+  set((s) => ({ doc: r.info, picked: null, find: { ...s.find, at: null } }));
+  if (r.missing.length) say(notAvailable(r.missing), { bad: true });
+  say(`${many(r.done, 'place')} changed.${r.left ? ` ${r.left === 1 ? '1 is' : `${r.left} are`} part of a scanned picture and stayed as it was.` : ''}`, { action: { label: 'Undo', run: () => void undo() }, stay: 8000 });
+}
+
 // ---- New things ---------------------------------------------------------------------------------
 
 export async function addStrokes(page: number, lines: number[][], ink: Ink): Promise<void> { await run('Drawing', async () => { const r = await ask('strokes', page, lines, ink); set({ doc: r.info }); }); }
@@ -306,10 +377,10 @@ export async function insertPicture(f: Blob): Promise<void> {
 }
 export async function placePicture(data: PictureData, width: number, height: number, label: string, most = 0.5): Promise<void> {
   await endText();
-  const s = get(), page = s.doc?.pages[s.current];
-  if (!page) return;
-  const k = Math.min((page.width * most) / width, (page.height * most) / height, 0.75), w = width * k, h = height * k;
-  const spot = middle(page), x = Math.max(0, Math.min(page.width - w, spot[0] - w / 2)), y = Math.max(0, Math.min(page.height - h, spot[1] - h / 2));
+  const spot = signSpot(most);
+  if (!spot) return;
+  const { page } = spot, k = Math.min(spot.w / width, spot.h / height, 0.75), w = width * k, h = height * k;
+  const x = Math.max(0, Math.min(page.width - w, spot.x - w / 2)), y = Math.max(0, Math.min(page.height - h, spot.y - h / 2));
   set({ tool: 'edit' });
   await change('Adding', page.id, () => ask('addImage', page.id, data, [x, y, w, h], 0, label));
 }
@@ -321,6 +392,15 @@ export async function replacePicture(f: Blob): Promise<void> {
 /** Middle of the visible part of a page, in points. Set by the desk. */
 export const view: { middle: ((p: PageInfo) => [number, number]) | null; show: ((page: number, y?: number) => void) | null; visible: ((page: number) => boolean) | null } = { middle: null, show: null, visible: null };
 const middle = (p: PageInfo): [number, number] => view.middle?.(p) ?? [p.width / 2, p.height / 2];
+/** Where something new goes, and how big it may be: into the signature box that was clicked, or the middle of the screen. */
+function signSpot(most: number): { page: PageInfo; x: number; y: number; w: number; h: number; boxed: boolean } | null {
+  const s = get(), t = s.signAt, page = t ? pageOf(t.page) : s.doc?.pages[s.current];
+  set({ signAt: null });
+  if (!page) return null;
+  if (t) { const c = t.corners, xs = [c[0], c[2], c[4], c[6]], ys = [c[1], c[3], c[5], c[7]], x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys); return { page, x: (x0 + x1) / 2, y: (y0 + y1) / 2, w: 0.94 * (x1 - x0), h: 0.94 * (y1 - y0), boxed: true }; }
+  const [x, y] = middle(page);
+  return { page, x, y, w: page.width * most, h: page.height * most, boxed: false };
+}
 
 // ---- Typing ----------------------------------------------------------------------------------------
 
@@ -375,23 +455,25 @@ export async function pasteText(text: string): Promise<void> {
 /** Puts a signature on the page, ready to be moved to the right spot. */
 export async function placeSignature(what: number[][] | { text: string; family: FamilyId }, color: number): Promise<void> {
   await endText();
-  const s = get(), page = s.doc?.pages[s.current];
-  if (!page) return;
-  const [x, y] = middle(page);
+  const spot = signSpot(0.4);
+  if (!spot) return;
+  const { page, x, y } = spot;
   set({ tool: 'edit' });
   if (!Array.isArray(what)) {
-    const ui = await run('Signing', () => ask('textNew', page.id, x, y, { family: what.family, size: 28, color }));
+    const size = spot.boxed ? Math.max(8, Math.min(28, 0.8 * spot.h)) : 28, ui = await run('Signing', () => ask('textNew', page.id, x, y, { family: what.family, size, color }));
     if (!ui) return;
     set({ text: ui, picked: null });
     type({ do: 'insert', text: what.text });
     while (typing) await typing;
+    const wide = get().text?.box, over = wide ? (wide[4] - wide[0]) / spot.w : 0;
+    if (over > 1) { type({ do: 'all' }, { do: 'style', change: { size: Math.max(6, size / over) } }); while (typing) await typing; }
     const b = get().text?.box;
     if (b) type({ do: 'shift', dx: x - (b[0] + b[4]) / 2, dy: y - (b[1] + b[5]) / 2 });
     await endText(true, true);
     return;
   }
   const xs = what.flatMap((l) => l.filter((_, i) => !(i % 2))), ys = what.flatMap((l) => l.filter((_, i) => i % 2)), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
-  const k = Math.min(0.34, (page.width * 0.4) / Math.max(1, x1 - x0)), cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+  const k = Math.min(0.34, spot.w / Math.max(1, x1 - x0), spot.h / Math.max(1, y1 - y0)), cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
   await change('Signing', page.id, () => ask('strokes', page.id, what.map((l) => l.map((v, i) => (i % 2 ? y + (v - cy) * k : x + (v - cx) * k))), { color, width: Math.max(0.8, 3.4 * k) }, 'Sign'));
 }
 /** Finishes typing. The text becomes part of the page. */

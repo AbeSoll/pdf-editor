@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "tsc --noEmit && vite build && node scripts/one-file.ts",
-    "program": "npm run build && node scripts/program.ts",
+    "program": "npm run build && node scripts/program.ts && node scripts/web-page.ts",
     "window": "electron program",
     "typecheck": "tsc --noEmit",
     "test": "node --test tests/*.test.ts",

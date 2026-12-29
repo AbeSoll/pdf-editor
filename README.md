@@ -1,17 +1,34 @@
 # PDF editor
 
-A program for your laptop that changes any PDF. Click on words and type, move pictures, fill in forms, sign, sort the pages, and save.
-Your files never leave your laptop: nothing is uploaded, and it works without internet.
+Change any PDF: click on words and type, move pictures, fill in forms, sign, sort the pages, and save.
+It is free, and your files never leave your computer: nothing is uploaded.
+
+### Open it here: [abesoll.github.io/pdf-editor](https://abesoll.github.io/pdf-editor/)
+
+Everyone can open this page. There is nothing to install, and you need no account.
 
 ![The editor with a page open. A paragraph is being changed.](docs/editor.png)
 
-- [Install it](#install-it): [Windows](#windows), [Mac](#mac), [Linux](#linux)
+- [Use it in your browser](#use-it-in-your-browser)
+- [Install it](#install-it), if you want it as a program on your laptop: [Windows](#windows), [Mac](#mac), [Linux](#linux)
 - [Open and save your PDFs](#open-and-save-your-pdfs)
 - [How to use it](#how-to-use-it)
 - [Update it or take it off](#update-it-or-take-it-off)
 - [If something does not work](#if-something-does-not-work)
 
+## Use it in your browser
+
+1. Open **https://abesoll.github.io/pdf-editor/** in Edge, Chrome, Firefox or Safari.
+2. Press **Open PDF** and pick your file, or drag the file onto the page.
+3. Click on the words and type. [How to use it](#how-to-use-it) shows what else you can do.
+4. Press **Save PDF**. The changed file goes to your **Downloads** folder, and your original stays as it was. For example, `Letter.pdf` becomes `Letter (edited).pdf`.
+
+Your PDF is not sent anywhere. Your browser gets the editor once, and then your own computer does all the work.
+To find the page again, press **Ctrl + D** (on a Mac **Cmd + D**). That puts it in your bookmarks.
+
 ## Install it
+
+You only need this if you want PDF editor as a program with its own icon. It then also works without internet, and you can open a PDF with a right click.
 
 You copy one line, paste it, and press Enter. It takes one or two minutes, it is free, and you do it only once.
 
@@ -65,6 +82,8 @@ The script gets two things: the editor from this page, and [Electron](https://ww
 
 ## Open and save your PDFs
 
+This is about the installed program. In the browser, it works as written [above](#use-it-in-your-browser).
+
 **Open:** press **Open PDF**, or drag a file into the window. You can also right-click a PDF in its folder, press **Open with**, and pick **PDF editor**.
 
 **Save:** press **Save PDF**. The first time, you choose where the changed file goes, and your original stays as it was. For example, `Letter.pdf` becomes `Letter (edited).pdf`. After that, **Save PDF** writes to the changed file again.
@@ -117,7 +136,8 @@ A practice page opens by itself, so you can try everything first. It works like 
 | What you see | What helps |
 | --- | --- |
 | Windows says `'irm' is not recognized` | That window is not PowerShell. Close it, press the **Windows key**, type `powershell`, and press **Enter**. |
-| “The download did not work” | Check your internet connection and paste the same line again. Some offices block downloads from GitHub. Try it at home, or ask the people who look after your computer. |
+| A long text that says a website is blocked or not allowed | The internet filter at your work or school stopped the download, and nothing was installed. Use the [web page](https://abesoll.github.io/pdf-editor/) instead. If that is blocked too, ask the people who look after your computer to allow it. |
+| “The download did not work” | Check your internet connection and paste the same line again. If it still does not work, use the [web page](https://abesoll.github.io/pdf-editor/). |
 | “PDF editor is open” | Save your work and close PDF editor. On Windows, press Enter then. On a Mac or Linux, paste the line again. |
 | Windows or your virus scanner asks whether it may start | It does not know this program yet, because a paid signature is missing. If you trust this page, allow it. |
 | “PDF editor needs macOS 13 or newer” | Your Mac is too old for it, or it needs an update: **System Settings**, **General**, **Software Update**. |
@@ -151,10 +171,12 @@ npm run dev
 | `npm run dev` | Starts the editor in your browser at http://127.0.0.1:5173 while you work on it |
 | `npm test` | Runs the automatic tests |
 | `npm run build` | Checks the types and builds `dist/`: a folder for any web server, and `PDF-editor.html`, which has everything in one file and also works with a double click, without installing |
-| `npm run program` | Builds the same and puts together `program/`, the folder that the two installers copy |
+| `npm run program` | Builds the same and puts it where people get it from: `docs/`, the web page, and `program/`, the folder that the two installers copy |
 | `npm run window` | Starts `program/` in its own window, without installing it |
 
-The installers take `program/` from the branch `main`. So after a change, run `npm run program` and commit that folder too. For a new version, change the number in `package.json` first.
+The web page and the installers take `docs/` and `program/` from the branch `main`. So after a change, run `npm run program` and commit both folders too. For a new version, change the number in `package.json` first.
+
+**Switch the web page on** (only once, and only the owner of the project can do it): open **Settings**, then **Pages**. Under **Source**, pick **Deploy from a branch**. Under **Branch**, pick **main**, then **/docs**, and press **Save**. A few minutes later the page is there. After that, it follows every change on `main` by itself.
 
 How it is put together:
 
@@ -169,5 +191,6 @@ How it is put together:
 - `src/app` is everything you see (React).
 - `desktop` is the installed program around it: windows, opening and saving files, icons ([Electron](https://www.electronjs.org)). The page itself can not reach your files. It has to ask this part.
 - `install.ps1` and `install.sh` are the installers.
+- `scripts` puts everything together. `docs`, the web page, may only load its own files: `scripts/web-page.ts` tells the browser so.
 
 The fonts and program parts made by others, and their licences, are listed in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).

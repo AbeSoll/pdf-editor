@@ -1,3 +1,4 @@
 # Put together by "npm run program".
 program/** linguist-generated -diff
+docs/** linguist-generated -diff
 *.sh text eol=lf

@@ -67,7 +67,8 @@ export class Typist {
     const plain = (n: string): string => n.toLowerCase().replace(/[^a-z\d]/g, '').replace(/mt$|regular$/g, '');
     for (const o of this.library.own) if (plain(o.font.style.family) === plain(f.style.family) && o.font.style.bold === f.style.bold && o.font.style.italic === f.style.italic) add(o.font, this.shelf.ref(o), true);
     const ours = this.shelf.faceOf(s.fontObj);
-    if (!ours) { const face = await this.similar(s, f.style.bold, f.style.italic); add(face.font, this.shelf.ref(face), true); }
+    if (ours) add(ours.font, s.fontObj, true);
+    else { const face = await this.similar(s, f.style.bold, f.style.italic); add(face.font, this.shelf.ref(face), true); }
     this.choices.set(f, list);
     return list;
   }
@@ -113,6 +114,13 @@ export class Typist {
     if (!e) return null;
     const s = this.dressed(wish, o);
     return { t, style: s, code: e.bytes, w: o.font.natural(e.code) * s.size * s.stretch + s.space, line: -1, index: -1, step: 0 };
+  }
+
+  /** A look that uses one of our fonts, with nothing special about it. */
+  async plain(family: FamilyId, size: number, change: StyleChange = {}): Promise<Style> {
+    const face = await this.library.face(family), black = paintOf(0);
+    const s = style({ font: face.font, fontObj: this.shelf.ref(face), size, stretch: 1, skew: 0, rise: 0, space: 0, fill: black, stroke: black, mode: 0, outline: 0, fillAlpha: 1, strokeAlpha: 1, blend: null, mask: null, under: null, strike: null, twins: null });
+    return this.change(s, change);
   }
 
   blank(s: Style, near: Cell | undefined): Cell {

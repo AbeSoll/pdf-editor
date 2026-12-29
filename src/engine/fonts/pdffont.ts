@@ -193,6 +193,13 @@ export class PdfFont {
     return code >= 32 && code < 127 ? String.fromCharCode(code) : ''; // a guess, but usually right
   }
 
+  /** False when the text of a code is only a guess. */
+  private sure(code: number): boolean {
+    if (this.type0 || !this.toUnicode?.size || this.toUnicode.has(code)) return true;
+    const name = this.glyphs[code];
+    return !!name && glyphText(name) !== '';
+  }
+
   private usual: boolean | null = null;
   /** Many fonts keep their glyphs in the same order: space, !, ", # ... The widths show whether this one does. */
   private usualOrder(): boolean {
@@ -268,12 +275,12 @@ export class PdfFont {
     return g > 0 && p.draws(g);
   }
 
-  /** True when the letter is certainly just empty room. */
   /** True when the letter certainly puts something on the paper. */
   private draws(code: number): boolean {
     const p = this.embedded && !this.type3 ? this.program() : null, g = p ? this.gid(code) : -1;
     return !!p && g > 0 && g < p.glyphCount && p.draws(g);
   }
+  /** True when the letter is certainly just empty room. */
   isEmpty(code: number): boolean {
     const p = this.embedded && !this.type3 ? this.program() : null, g = p ? this.gid(code) : -1;
     return !!p && g > 0 && g < p.glyphCount && !p.draws(g);
@@ -285,7 +292,7 @@ export class PdfFont {
       this.reverse = new Map();
       const add = (code: number): void => {
         const t = this.text(code);
-        if (!t) return;
+        if (!t || !this.sure(code)) return;
         const old = this.reverse!.get(t);
         if (old === undefined || (this.used.has(code) && !this.used.has(old))) this.reverse!.set(t, code);
       };
@@ -299,12 +306,15 @@ export class PdfFont {
       if (g && this.gid(g) === g) code = g;
     }
     if (code === undefined) return null;
+    if (this.type3 && this.width(code) <= 0) return null;
     if (ch === ' ' ? this.width(code) <= 0 || !(this.used.has(code) || !this.embedded || this.gid(code) >= 0) : !this.has(code)) return null;
     return { code, bytes: this.bytes(code) };
   }
   private bytes(code: number): Uint8Array {
     if (!this.type0) return Uint8Array.of(code);
-    return Uint8Array.of(code >> 8, code & 255);
+    const out = new Uint8Array(this.cmap?.size(code) ?? 2);
+    for (let i = out.length - 1, c = code; i >= 0; i--) { out[i] = c & 255; c = Math.floor(c / 256); }
+    return out;
   }
   /** Forget which codes go with which letters: called after more pages were read. */
   learn(code: number): void { if (!this.used.has(code)) { this.used.add(code); this.reverse = null; } }

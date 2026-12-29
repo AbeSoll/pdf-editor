@@ -12,6 +12,8 @@ export interface Thing {
   /** Four corners, top left first, for things that stand at an angle. */
   corners: number[];
   items: Movable[];
+  /** The shapes one by one, also when they are moved in one piece. */
+  shapes: (Path | Shade)[];
   block: TextBlock | null;
   /** Something this program drew: moves and disappears as a whole. */
   mark: Mark | null;
@@ -33,7 +35,7 @@ export function findThings(content: PageContent, blocks: TextBlock[], page: Box)
   content.items.forEach((i, k) => order.set(i, k));
   for (const b of blocks) {
     const c = blockCorners(b), box: Box = [Math.min(c[0], c[2], c[4], c[6]), Math.min(c[1], c[3], c[5], c[7]), Math.max(c[0], c[2], c[4], c[6]), Math.max(c[1], c[3], c[5], c[7])];
-    out.push({ id: b.id, kind: 'text', box, corners: c, items: [], block: b, mark: null, back: false, order: order.get(b.glyphs[b.glyphs.length - 1].show) ?? 0 });
+    out.push({ id: b.id, kind: 'text', box, corners: c, items: [], shapes: [], block: b, mark: null, back: false, order: order.get(b.glyphs[b.glyphs.length - 1].show) ?? 0 });
   }
   const lines = new Set<PageItem>(blocks.flatMap((b) => b.rules)), shapes: (Path | Shade)[] = [], groups = new Map<Mark, (Image | Path | Shade)[]>();
   content.items.forEach((i, k) => {
@@ -44,7 +46,7 @@ export function findThings(content: PageContent, blocks: TextBlock[], page: Box)
     if (seen[2] < seen[0] || seen[3] < seen[1]) return;
     if (i.kind === 'image') {
       const whole = boxOf(i.state.ctm, [0, 0, 1, 1]), cut = area(i.box) < 0.98 * area(whole);
-      out.push({ id: `i${k}`, kind: 'image', box: i.box, corners: cut ? boxCorners(i.box) : imageCorners(i.state.ctm), items: [i], block: null, mark: null, back: area(seen) > 0.85 * size, order: k });
+      out.push({ id: `i${k}`, kind: 'image', box: i.box, corners: cut ? boxCorners(i.box) : imageCorners(i.state.ctm), items: [i], shapes: [], block: null, mark: null, back: area(seen) > 0.85 * size, order: k });
     } else shapes.push(i);
   });
   const total = new Map<Part, number>();
@@ -60,7 +62,7 @@ function make(prefix: string, items: (Image | Path | Shade)[], order: Map<PageIt
   for (const i of items) box = join(box, i.box);
   const one = items.length === 1 ? items[0] : null;
   const corners = mark && one?.kind === 'image' ? imageCorners(one.state.ctm) : boxCorners(box!);
-  return { id: `${prefix}${order.get(items[0])}`, kind: mark && items.every((i) => i.kind === 'image') ? 'image' : 'shape', box: box!, corners, items, block: null, mark, back: !mark && (area(box!) > 0.85 * page && items.every((i) => i.kind === 'shade' || (i.kind === 'path' && i.fill)) || items.every(unseen)), order: order.get(items[items.length - 1])! };
+  return { id: `${prefix}${order.get(items[0])}`, kind: mark && items.every((i) => i.kind === 'image') ? 'image' : 'shape', box: box!, corners, items, shapes: items.filter((i) => i.kind !== 'image'), block: null, mark, back: !mark && (area(box!) > 0.85 * page && items.every((i) => i.kind === 'shade' || (i.kind === 'path' && i.fill)) || items.every(unseen)), order: order.get(items[items.length - 1])! };
 }
 /** Takes nested drawings in one piece when all of what they show belongs together. */
 function whole(items: (Path | Shade)[], total: Map<Part, number>, order: Map<PageItem, number>): Movable[] {

@@ -509,7 +509,7 @@ function meaning(r: Resolver, mark: Mark): void {
   if (!(v instanceof PdfString)) return;
   const chars = [...decodeText(v.bytes)].map((c) => (c < ' ' ? (/\s/.test(c) ? ' ' : '') : c));
   if (g.length === 1) g[0].text = plainText(chars.join(''));
-  else if (g.length === chars.length && g.some((x) => !x.text)) g.forEach((x, i) => { x.text = plainText(chars[i]); });
+  else if (g.length === chars.length && (g.some((x) => !x.text) || mark.props!.has('PdfE'))) g.forEach((x, i) => { x.text = plainText(chars[i]); });
 }
 
 let plain: PdfFont | null = null;

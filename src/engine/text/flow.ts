@@ -1,5 +1,6 @@
 // Puts the letters of a block into lines. Lines nobody touched keep their exact original place.
-import { isBlank, looks, type Align, type Cell, type ParaShape, type SourceLine, type TextBlock } from './model.ts';
+import type { Box } from '../core/matrix.ts';
+import { isBlank, looks, toU, type Align, type Cell, type Frame, type ParaShape, type SourceLine, type TextBlock } from './model.ts';
 
 /** A block of text as it is now, original or edited. */
 export interface Flow {
@@ -17,6 +18,8 @@ export interface Flow {
   readonly base: number;
   /** True once width, alignment or line distance were changed: then no line stays where it was. */
   readonly free: boolean;
+  /** How far lines may reach when no width was set, so that text does not run off the paper. */
+  readonly room?: readonly [number, number];
 }
 
 export interface LaidLine {
@@ -40,6 +43,15 @@ export function flowOf(b: TextBlock): Flow {
   return { cells: b.cells, lines: b.lines, align: b.align, left: b.left, right: b.right, axis: b.axis, para: b.para, lead: b.lead, v: b.lines[0]?.v ?? 0, base, free: false };
 }
 
+/** Sets how far lines may reach on this paper. Text that is already further out may stay there. */
+export function onPaper(f: Flow, frame: Frame, page: Box): Flow {
+  let lo = Infinity, hi = -Infinity;
+  for (const x of [page[0], page[2]]) for (const y of [page[1], page[3]]) { const u = toU(frame, x, y); lo = Math.min(lo, u); hi = Math.max(hi, u); }
+  const l = layOut({ ...f, room: undefined }), from = Number.isFinite(l.u0) ? l.u0 : f.left, to = Number.isFinite(l.u1) ? l.u1 : f.left;
+  const margin = (d: number): number => Math.max(6, Math.min(36, d));
+  return { ...f, room: [Math.min(from, lo + margin(hi - to)), Math.max(to, hi - margin(from - lo))] };
+}
+
 const wideChar = (t: string): boolean => { const c = t.codePointAt(0) ?? 0; return (c >= 0x2e80 && c < 0xd7a4) || (c >= 0xf900 && c < 0xfb00) || (c >= 0xff00 && c < 0xffef) || c >= 0x20000; };
 const NO_START = '\u3001\u3002\uff0c\uff0e\uff1a\uff1b\uff01\uff1f\u300d\u300f\uff09\u3011\u300b\u3009)]}!?,.:;%\u201d\u2019';
 
@@ -54,6 +66,12 @@ function step(f: Flow, i: number, stretchable: boolean): number {
 export function layOut(f: Flow): Layout {
   const { cells } = f, lines: LaidLine[] = [], justify = f.align === 'justify', sideways = f.align === 'center' || f.align === 'right';
   const width = f.right === null ? Infinity : f.right - f.left;
+  // Without a set width the paper is the limit, unless there is hardly any room left anyway.
+  const paper = (start: number): number => {
+    if (!f.room) return Infinity;
+    const [lo, hi] = f.room, w = f.align === 'center' ? 2 * Math.min(f.axis - lo, hi - f.axis) : f.align === 'right' ? f.axis - lo : hi - start;
+    return w > 5 * f.base ? w : Infinity;
+  };
 
   /** The original line starting at cell i, if it can stay. Gives the cell after it. */
   const keep = (i: number, end: number): { line: SourceLine; to: number; next: number } | null => {
@@ -118,7 +136,7 @@ export function layOut(f: Flow): Layout {
         continue;
       }
       // Fill the line word by word.
-      const limit = sideways ? width : width - (start - f.left);
+      const limit = f.right === null ? paper(start) : sideways ? width : width - (start - f.left);
       let x = 0, cut = -1, j = i, slack = 0;
       for (; j < q; j++) {
         const c = cells[j];

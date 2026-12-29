@@ -1,7 +1,8 @@
 // Editing one block of text: cursor, selection, typing, looks, and its own undo.
 import { isBold, isItalic, shownSize, Typist, type StyleChange } from './typing.ts';
-import { flowOf, layOut, type Flow, type LaidLine, type Layout } from './flow.ts';
-import type { Mat } from '../core/matrix.ts';
+import { flowOf, layOut, onPaper, type Flow, type LaidLine, type Layout } from './flow.ts';
+import type { Box, Mat } from '../core/matrix.ts';
+import { shownName } from '../fonts/library.ts';
 import { fromU, fromV, isBlank, looks, paraAt, style, toU, toV, type Align, type Cell, type Frame, type ParaShape, type Rule, type Style, type TextBlock } from './model.ts';
 
 /** The cursor (f) and the other end of the selection (a), counted in letters. */
@@ -67,6 +68,8 @@ export class TextSession {
   private future: Moment[] = [];
   private now: Moment;
   private laid: Layout | null = null;
+  /** Look of new text that has no letters yet. */
+  private readonly first: Style | null = null;
   /** Look for the next letter when bold, colour and so on were changed without a selection. */
   private next: Style | null = null;
   /** Wanted place along the line while moving up and down. */
@@ -75,10 +78,10 @@ export class TextSession {
   /** Characters no font could show, since the last look. */
   missing: string[] = [];
 
-  constructor(typist: Typist, source: TextBlock | { frame: Frame; flow: Flow; look: Style }) {
+  constructor(typist: Typist, source: TextBlock | { frame: Frame; flow: Flow; look: Style }, page: Box) {
     this.typist = typist;
-    if ('flow' in source) { this.block = null; this.now = { flow: source.flow, frame: source.frame, sel: { a: 0, f: 0, late: false } }; this.next = source.look; }
-    else { this.block = source; this.now = { flow: flowOf(source), frame: source.frame, sel: { a: 0, f: 0, late: false } }; }
+    if ('flow' in source) { this.block = null; this.now = { flow: onPaper(source.flow, source.frame, page), frame: source.frame, sel: { a: 0, f: 0, late: false } }; this.next = this.first = source.look; }
+    else { this.block = source; this.now = { flow: onPaper(flowOf(source), source.frame, page), frame: source.frame, sel: { a: 0, f: 0, late: false } }; }
     this.start = this.now;
   }
 
@@ -147,7 +150,7 @@ export class TextSession {
     if (this.next) return this.next;
     const c = this.flow.cells, before = i > 0 && c[i - 1].t !== '\n' ? i - 1 : -1;
     let k = before >= 0 ? before : i < c.length ? i : i - 1;
-    if (k < 0) return this.start.flow.cells[0]?.style ?? this.next!;
+    if (k < 0) return this.start.flow.cells[0]?.style ?? this.first!;
     // After a letter that had to come from another font, go on with the font of the text around it.
     const s = Typist.wanted(c[k].style);
     if (this.typist.shelf.faceOf(s.fontObj)) for (let d = 1; d < 12; d++) {
@@ -338,7 +341,7 @@ export class TextSession {
     if (!styles.size) styles.add(Typist.wanted(this.lookAt(from)));
     const same = <T>(get: (s: Style) => T): T | null => { let v: T | undefined; for (const s of styles) { const x = get(s); if (v === undefined) v = x; else if (v !== x) return null; } return v ?? null; };
     return {
-      family: same((s) => s.font.style.family), size: same((s) => Math.round(shownSize(s) * 10) / 10), bold: same(isBold), italic: same(isItalic),
+      family: same((s) => shownName(s.font.style.family)), size: same((s) => Math.round(shownSize(s) * 10) / 10), bold: same(isBold), italic: same(isItalic),
       under: same((s) => !!s.under), strike: same((s) => !!s.strike), color: same((s) => s.fill.rgb), align: f.align, lead: Math.round((f.lead / f.base) * 100) / 100,
     };
   }
@@ -369,5 +372,6 @@ export function shiftFlow(f: Flow, du: number, dv: number, k = 1): Flow {
 export function moveFlow(f: Flow, frame: Frame, t: Mat): { flow: Flow; frame: Frame } {
   const k = Math.hypot(t[0], t[1]) || 1, c = t[0] / k, s = t[1] / k;
   const next: Frame = Math.abs(s) < 1e-9 && c > 0 ? frame : { c: frame.c * c - frame.s * s, s: frame.s * c + frame.c * s, flip: frame.flip };
-  return { flow: shiftFlow(f, toU(next, t[4], t[5]), toV(next, t[4], t[5]), Math.abs(k - 1) < 1e-9 ? 1 : k), frame: next };
+  const flow = shiftFlow(f, toU(next, t[4], t[5]), toV(next, t[4], t[5]), Math.abs(k - 1) < 1e-9 ? 1 : k);
+  return { flow: { ...flow, room: undefined }, frame: next };
 }

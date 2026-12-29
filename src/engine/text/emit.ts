@@ -1,7 +1,8 @@
 // Writes a block of text as page instructions, and reads its own notes back later.
 import { matText, samePaint, type PageEdit, type Place } from '../content/patch.ts';
 import { boxOf, growth, ID, invert, mul, type Box, type Mat } from '../core/matrix.ts';
-import { num, stringText } from '../core/writer.ts';
+import { encodeText } from '../core/bytes.ts';
+import { hexText, num, stringText } from '../core/writer.ts';
 import { layOut, type Flow, type LaidLine, type Layout } from './flow.ts';
 import { frameMat, isBlank, noteOf, TEXT_MARK, type Cell, type Frame, type Rule, type Style, type TextBlock } from './model.ts';
 
@@ -39,6 +40,8 @@ export function emitText(edit: PageEdit, p: Place, frame: Frame, f: Flow, lay: L
       });
       out += `${stringText(Uint8Array.from(bytes))}] TJ\n`;
     };
+    // Some fonts do not say which letters they hold; then the page has to.
+    const odd = !s.twins && cells.some((c) => c.t !== '\ufffd' && s.font.text(codeNumber(c.code!), c.code!.length) !== c.t);
     if (s !== last) {
       if (s.fontObj !== font || s.size !== size) { out += `${edit.name(p.part, 'Font', s.fontObj ?? s.font.dict)} ${num(s.size, 4)} Tf `; font = s.fontObj; size = s.size; }
       if (s.mode !== mode) { out += `${s.mode} Tr `; mode = s.mode; }
@@ -52,7 +55,9 @@ export function emitText(edit: PageEdit, p: Place, frame: Frame, f: Flow, lay: L
     }
     for (const t of s.twins ?? []) { if (!samePaint(fill, t.fill)) { out += edit.paint(p.part, t.fill, false); fill = t.fill; } draw(t.du, t.dv); }
     if (!samePaint(fill, s.fill)) { out += edit.paint(p.part, s.fill, false); fill = s.fill; }
+    if (odd) out += `/Span <</PdfE 1 /ActualText ${hexText(encodeText(cells.map((c) => c.t).join('')))}>> BDC\n`;
     draw(0, 0);
+    if (odd) out += 'EMC\n';
   };
 
   const bars: { u0: number; u1: number; v: number; rule: Rule }[] = [], counts: number[] = [];

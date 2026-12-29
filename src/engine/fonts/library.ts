@@ -34,18 +34,25 @@ export const familyOf = (id: FamilyId): Family => FAMILIES.find((f) => f.id === 
 /** Fonts offered for new text. */
 export const OFFERED: { id: FamilyId; label: string }[] = FAMILIES.filter((f) => !f.id.startsWith('symbols')).map(({ id, label }) => ({ id, label }));
 
+/** The name people know for one of our fonts, found by the name stored in a document. */
+export function shownName(family: string): string {
+  const n = family.replace(/[\s_]/g, '').toLowerCase();
+  return FAMILIES.find((f) => f.file.toLowerCase() === n)?.label ?? family;
+}
+
 /** A font file that can be typed with. Letters are numbered the way the file numbers them. */
 export class Face {
   readonly key: string;
   readonly name: string;
   readonly sfnt: Sfnt;
+  readonly look: Partial<FontStyle>;
   /** The complete font as if it were stored in a document. */
   readonly font: PdfFont;
   constructor(key: string, name: string, bytes: Uint8Array, look: Partial<FontStyle>) {
-    this.key = key; this.name = name;
+    this.key = key; this.name = name; this.look = look;
     const s = this.sfnt = new Sfnt(bytes);
     const all = new Map<number, Obj>([[1, new Stream(new Dict(), bytes)]]), r: Resolver = { get: (n) => all.get(n) ?? null };
-    this.font = new PdfFont(r, fontDict(name, s, widthList(s, everyGlyph(s)), new Ref(1), null));
+    this.font = new PdfFont(r, fontDict(name, s, widthList(s, everyGlyph(s)), new Ref(1), null, look));
     Object.assign(this.font.style, look);
   }
 }
@@ -95,7 +102,9 @@ export class Library {
 /** Which of our families looks most like a font. */
 export function similar(s: FontStyle, name: string): FamilyId {
   const n = name.toLowerCase();
-  if (s.mono) return 'mono';
+  if (/arimo/.test(n)) return 'sans';
+  if (/tinos/.test(n)) return 'serif';
+  if (s.mono || /cousine/.test(n)) return 'mono';
   if (/calibri|carlito|candara|corbel|edithumanist/.test(n)) return 'humanist';
   if (/cambria|caladea|constantia/.test(n)) return 'book';
   if (/greatvibes|script|vivaldi|zapfino|edwardian|brush/.test(n)) return 'script';
@@ -136,7 +145,7 @@ export class FontShelf {
     const file = c.add(new Stream(new Dict(), s.subset(list)));
     const names = new Map<number, string>();
     for (const [ch, g] of s.unicode!) if (all.has(g)) { const o = names.get(g); if (o === undefined || ch < o.codePointAt(0)!) names.set(g, String.fromCodePoint(ch)); }
-    const d = fontDict(`${tag(list)}+${face.name}`, s, widthList(s, list), file, c.add(new Stream(new Dict(), toUnicode(names))), c);
+    const d = fontDict(`${tag(list)}+${face.name}`, s, widthList(s, list), file, c.add(new Stream(new Dict(), toUnicode(names))), face.look, c);
     contents.set(d, all);
     c.put(ref.num, d);
   }
@@ -150,8 +159,8 @@ function tag(glyphs: number[]): string {
   return t;
 }
 
-function fontDict(name: string, s: Sfnt, w: Obj[], file: Ref, unicode: Ref | null, c?: Change): Dict {
-  const k = 1000, flags = 4 | (s.italicAngle ? 64 : 0);
+function fontDict(name: string, s: Sfnt, w: Obj[], file: Ref, unicode: Ref | null, look: Partial<FontStyle>, c?: Change): Dict {
+  const k = 1000, flags = 4 | (look.mono ? 1 : 0) | (look.serif ? 2 : 0) | (s.italicAngle ? 64 : 0);
   const descriptor = Dict.of({
     Type: Name.of('FontDescriptor'), FontName: Name.of(name), Flags: flags, FontBBox: s.box.map((v) => Math.round(v * k)), ItalicAngle: s.italicAngle,
     Ascent: Math.round(s.ascent * k), Descent: Math.round(s.descent * k), CapHeight: Math.round(s.capHeight * k), StemV: /bold/i.test(name) ? 140 : 80, FontFile2: file,

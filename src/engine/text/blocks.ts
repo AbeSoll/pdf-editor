@@ -33,7 +33,7 @@ export function findBlocks(content: PageContent, page: Box): TextBlock[] {
   for (const it of content.items) {
     if (it.kind !== 'text' || it.hidden || (it.state.mode >= 4 && it.state.mode !== 7 && it.state.mode !== 4) || it.state.mode === 7) continue;
     const note = noteOf(it.mark);
-    if (note?.props) { const one: Groups = new Map([['', noted.get(note)!]].filter((x) => x[1]) as [string, Group][]); collect(it, room, one, ''); if (one.has('')) noted.set(note, one.get('')!); } else collect(it, room, groups);
+    if (note?.props) { const one: Groups = new Map([['', noted.get(note)!]].filter((x) => x[1]) as [string, Group][]); collect(it, FAR, one, ''); if (one.has('')) noted.set(note, one.get('')!); } else collect(it, room, groups);
   }
   const blocks: TextBlock[] = [];
   for (const [mark, g] of noted) {
@@ -52,6 +52,9 @@ export function findBlocks(content: PageContent, page: Box): TextBlock[] {
   blocks.forEach((b, i) => { b.id = `t${i}`; });
   return blocks;
 }
+
+/** Text of our own is read back completely, also where it runs off the paper. */
+const FAR: Box = [-1e6, -1e6, 1e6, 1e6];
 
 interface Group { frame: Frame; recs: Rec[]; invisible: boolean; vertical: boolean }
 type Groups = Map<string, Group>;
@@ -426,9 +429,9 @@ function build(segs: (Seg | null)[], vs: number[], soft: boolean[], paras: ParaS
     first = false;
     if (i === n - 1) return;
     const next = segs[i + 1];
-    if (soft[i] && s && next) {
-      if (/^[-\u00ad\u2010]$/.test(end.t) && splitWord(s, next)) end.split = true;
-      else if (!isBlank(end)) cells.push(gap(end.style, i, count, spaceOf(s)));
+    if (soft[i]) {
+      if (s && next && /^[-\u00ad\u2010]$/.test(end.t) && splitWord(s, next)) end.split = true;
+      else if (end && end.t !== '\n' && !isBlank(end)) cells.push(gap(end.style, i, count, s ? spaceOf(s) : 0.3 * looks(end.style)));
     } else {
       cells.push({ ...gap(last, i, count, 0), t: '\n', para: paras[p] });
       p++; first = true;

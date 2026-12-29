@@ -59,6 +59,18 @@ export class CMap {
     return this.charset || !this.single.size && !this.ranges.length ? code : 0;
   }
 
+  /** How many bytes it takes to write a code. */
+  size(code: number): number {
+    if (this.identity) return 2;
+    let best = 0;
+    for (const [n, lo, hi] of this.spaces) {
+      let ok = code < 256 ** n;
+      for (let i = 0, k = 1; ok && i < n; i++, k *= 256) { const b = Math.floor(code / k) % 256; ok = b >= Math.floor(lo / k) % 256 && b <= Math.floor(hi / k) % 256; }
+      if (ok && (!best || n < best)) best = n;
+    }
+    return best || (this.spaces.length ? Math.min(...this.spaces.map((s) => s[0])) : 2);
+  }
+
   static load(r: Resolver, o: Obj | undefined, depth = 0): CMap {
     const name = asName(r, o);
     if (name !== null) return CMap.named(name);

@@ -1,7 +1,7 @@
 // What a piece of text is made of while it is being looked at or edited.
 import type { Glyph, Mark, Paint, Path } from '../content/read.ts';
 import type { Mat } from '../core/matrix.ts';
-import { Name, type Obj } from '../core/objects.ts';
+import { Name, Ref, type Obj } from '../core/objects.ts';
 import type { PdfFont } from '../fonts/pdffont.ts';
 
 /** The direction text runs in. Along the line is "u", up from the line is "v". */
@@ -123,12 +123,15 @@ const sameRule = (a: Rule | null, b: Rule | null): boolean => a === b || (!!a &&
 const sameTwins = (a: Style['twins'], b: Style['twins']): boolean => a === b || (!!a && !!b && a.length === b.length && a.every((t, i) => Math.abs(t.du - b[i].du) < 0.05 && Math.abs(t.dv - b[i].dv) < 0.05 && t.fill.rgb === b[i].fill.rgb));
 
 /** Gives back the same object for equal styles, so styles can be compared with ===. */
+/** Our own fonts are shared by all open files, but have another number in each of them. */
+const sameObj = (a: Obj, b: Obj): boolean => a === b || (a instanceof Ref && b instanceof Ref && a.num === b.num);
+
 export function style(s: Style): Style {
   const key = `${s.font.name}|${s.size.toFixed(2)}|${s.fill.rgb}|${s.mode}`;
   let list = styleKeys.get(key);
   if (!list) { if (styleKeys.size > 5000) styleKeys.clear(); styleKeys.set(key, list = []); }
   for (const o of list) {
-    if (o.font === s.font && Math.abs(o.size - s.size) < 0.005 && Math.abs(o.stretch - s.stretch) < 0.002 && Math.abs(o.skew - s.skew) < 0.005 && Math.abs(o.rise - s.rise) < 0.02
+    if (o.font === s.font && sameObj(o.fontObj, s.fontObj) && Math.abs(o.size - s.size) < 0.005 && Math.abs(o.stretch - s.stretch) < 0.002 && Math.abs(o.skew - s.skew) < 0.005 && Math.abs(o.rise - s.rise) < 0.02
       && Math.abs(o.space - s.space) < 0.002 && samePaint(o.fill, s.fill) && o.mode === s.mode && (s.mode === 0 || (samePaint(o.stroke, s.stroke) && Math.abs(o.outline - s.outline) < 0.01))
       && o.fillAlpha === s.fillAlpha && o.strokeAlpha === s.strokeAlpha && o.blend === s.blend && o.mask === s.mask && sameRule(o.under, s.under) && sameRule(o.strike, s.strike) && sameTwins(o.twins, s.twins) && o.wish === s.wish) return o;
   }

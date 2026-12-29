@@ -1,16 +1,18 @@
 // Everything the screens can ask for: open, draw, change, undo, save.
 // Places on a page are given the way a person sees the page: in points, from the top left corner, y down.
 import { addCover, addHighlight, addImage, addPicture, addShape, addStrokes, type Ink, type PictureData, type ShapeKind } from './content/add.ts';
+import { Below, inkOf, type Goal, type Shared } from './content/below.ts';
 import { arrangeThings, copyThings, deleteThings, moveThings, recolor, type ShapeLook } from './content/moves.ts';
 import { colorAround, eraseArea, type Pixels } from './content/erase.ts';
 import { PageEdit } from './content/patch.ts';
-import { addBlank, bringPages, copyPages, deletePages, movePages, turnPages } from './pages.ts';
+import { addBlank, addLike, bringPages, copyPages, deletePages, movePages, turnPages } from './pages.ts';
 import { emptyPage, layers, readContent, type Image, type PageContent } from './content/read.ts';
 import { findThings, type Thing } from './content/things.ts';
 import { dressForms, fieldsOn, fillField, type FieldValue, type FieldView } from './forms/fields.ts';
 import { Doc, type Change, type DocState, type PageEntry, type PageShape } from './core/doc.ts';
-import { boxOf, growth, ID, invert, mul, tx, ty, type Box, type Mat } from './core/matrix.ts';
+import { area, boxOf, growth, ID, invert, mul, tx, ty, type Box, type Mat } from './core/matrix.ts';
 import { asDict, asNum, Dict, Name, PdfError } from './core/objects.ts';
+import { annotsOf, carryAnnots, moveAnnots, rectOf } from './notes/annots.ts';
 import { FontShelf, Library, shownName, type FamilyId } from './fonts/library.ts';
 import { type OpenResult, Pdfium, type PdfiumDoc, type Picture } from './render/pdfium.ts';
 import { findBlocks } from './text/blocks.ts';
@@ -84,14 +86,23 @@ export interface TextUi {
   changed: boolean;
   /** Typed letters that no font has. */
   missing: string[];
+  /** What stands below made room. */
+  below: {
+    /** Goes up each time something else has moved: then the page behind the text needs a new picture. */
+    step: number;
+    /** There is not enough room on the page. */
+    full: boolean;
+    /** How far boxes to fill in went down. Null when they will be on a new page. */
+    fields: Record<number, number | null>;
+  };
   /** How it looks now, without the page behind it. Null as long as nothing changed. */
   picture: { x: number; y: number; scale: number; width: number; height: number; data: Uint8ClampedArray<ArrayBuffer> } | null;
 }
-export type TextCommand = Command | { do: 'edge'; side: 'left' | 'right'; x: number; y: number };
+export type TextCommand = Command | { do: 'edge'; side: 'left' | 'right'; x: number; y: number } | { do: 'push'; on: boolean };
 export interface NewLook { family: FamilyId; size: number; bold?: boolean; italic?: boolean; color?: number }
 
 /** The answer to a change on a page: the new page list, and the things that were changed, as they are called now. */
-export interface Done { info: DocInfo; picked: string[] }
+export interface Done { info: DocInfo; picked: string[]; /** New pages for what did not fit any more. */ more?: number }
 interface Wanted { kind: ThingView['kind']; corners: number[] }
 
 /** A line of text for marking with the mouse: where it starts, which way it runs, and where each letter begins. */
@@ -99,7 +110,17 @@ export interface TextLine { block: number; x: number; y: number; dx: number; dy:
 
 interface Step { state: DocState; label: string; page: number | null }
 interface Model { rev: number; num: number; shape: PageShape; content: PageContent; blocks: TextBlock[]; things: Thing[]; view: ThingView[] }
-interface Typing { entry: PageEntry; shape: PageShape; content: PageContent; thing: string | null; text: TextSession; base: PdfiumDoc | null }
+interface Typing {
+  entry: PageEntry; shape: PageShape; content: PageContent; thing: string | null; text: TextSession; base: PdfiumDoc | null;
+  things: Thing[];
+  /** What stands below goes down when the text gets longer. */
+  push: boolean;
+  below: Below | null;
+  /** For which size of the text that was worked out, what came out, and how often it changed. */
+  seen: string; key: string; step: number;
+  /** The page is full: what stands where on this page and new ones. */
+  over: Shared | null;
+}
 
 export class Editor {
   private readonly engine: Pdfium;
@@ -512,11 +533,13 @@ export class Editor {
   typing: Typing | null = null;
 
   /** Starts typing in a block of text, with the cursor at a place on the screen. */
-  async textOpen(id: number, thing: string, x: number, y: number, unit: 'letter' | 'word' | 'paragraph' = 'letter'): Promise<TextUi | null> {
+  async textOpen(id: number, thing: string, x: number, y: number, unit: 'letter' | 'word' | 'paragraph' = 'letter', push = true): Promise<TextUi | null> {
     const p = this.entry(id), m = this.model(p), t = m.things.find((k) => k.id === thing);
     if (!t?.block || t.block.vertical) return null;
     this.typing?.base?.close();
-    this.typing = { entry: p, shape: m.shape, content: m.content, thing, text: new TextSession(this.typist, t.block, m.shape.box), base: null };
+    const below = this.belowOn({ entry: p, shape: m.shape, things: m.things }), w = below.walls(t.block), hold = push ? below.foothold(t.block) : null;
+    const back = invert(m.shape.toView) ?? ID, f = t.block.frame, u = (x: number): number => (Number.isFinite(x) ? toU(f, tx(back, x, 0), ty(back, x, 0)) : x), v = (y: number): number => toV(f, tx(back, 0, y), ty(back, 0, y));
+    this.typing = { entry: p, shape: m.shape, content: m.content, thing, text: new TextSession(this.typist, t.block, m.shape.box, w ? { left: u(w.left), right: u(w.right), cell: w.cell } : undefined, hold && { v: t.block.lines.at(-1)!.v + v(hold.down) - v(0), up: v(0) - v(hold.up) }), base: null, things: m.things, push, below, seen: '', key: '', step: 0, over: null };
     return this.textRun([{ do: 'point', x, y, extend: false, unit }], 1);
   }
   /** Starts new text at a place on the screen. */
@@ -526,7 +549,7 @@ export class Editor {
     const s = await this.typist.plain(look.family, look.size, { bold: look.bold || undefined, italic: look.italic || undefined, color: look.color });
     const flow: Flow = { cells: [], lines: [], align: 'left', left: u, right: width === null ? null : u + width, axis: u, para: { first: 0, left: 0 }, lead: 1.2 * look.size, v, base: look.size, free: false };
     this.typing?.base?.close();
-    this.typing = { entry: p, shape: m.shape, content: m.content, thing: null, text: new TextSession(this.typist, { frame, flow, look: s }, m.shape.box), base: null };
+    this.typing = { entry: p, shape: m.shape, content: m.content, thing: null, text: new TextSession(this.typist, { frame, flow, look: s }, m.shape.box), base: null, things: m.things, push: false, below: null, seen: '', key: '', step: 0, over: null };
     return this.textRun([], 1);
   }
 
@@ -538,6 +561,7 @@ export class Editor {
     t.text.missing = [];
     for (const c of commands) {
       if (c.do === 'point') await t.text.run({ ...c, x: tx(back, c.x, c.y), y: ty(back, c.x, c.y) });
+      else if (c.do === 'push') { if (t.text.block) t.push = c.on; }
       else if (c.do === 'shift') await t.text.run({ do: 'shift', dx: c.dx * back[0] + c.dy * back[2], dy: c.dx * back[1] + c.dy * back[3] });
       else if (c.do === 'edge') {
         const v = t.text.view(), u = toU(v.frame, tx(back, c.x, c.y), ty(back, c.x, c.y));
@@ -557,14 +581,48 @@ export class Editor {
       const u0 = a < l.to ? l.u[a - l.from] : l.end, u1 = (b < l.to ? l.u[b - l.from] : l.end) + (hi > l.to && !l.soft ? 0.25 * (l.up - l.down) : 0); // a line end that is selected too shows a little extra
       marks.push([...at(u0, l.v + l.up), ...at(u1, l.v + l.up), ...at(u1, l.v + l.down), ...at(u0, l.v + l.down)]);
     }
-    const c = v.caret;
+    const c = v.caret, below = this.makeWay(t);
     return {
       page: t.entry.id, thing: t.thing, a: v.a, f: v.f, length: v.length,
       caret: [tx(m, c[0], c[1]), ty(m, c[0], c[1]), tx(m, c[2], c[3]), ty(m, c[2], c[3])], marks,
       box: [...at(v.left, v.top), ...at(v.right, v.top), ...at(v.right, v.bottom), ...at(v.left, v.bottom)],
       wraps: v.wraps, look: v.look, picked: v.picked, canUndo: v.canUndo, canRedo: v.canRedo, changed: v.changed, missing: t.text.missing,
+      below: { step: t.step, full: (t.over?.pages.length ?? 0) > 1, fields: Object.fromEntries([...below?.goals(t.over) ?? []].map(([id, g]) => [id, g.page ? null : g.d])) },
       picture: v.changed ? this.textPicture(scale) : null,
     };
+  }
+
+  /** Works out what has to go down to make room for the open text. Null when nothing does. */
+  private makeWay(t: Typing): Below | null {
+    const { block, flow, frame, layout } = t.text, now = t.push && block && t.text.changed && !t.content.cut ? inkOf(t.shape.toView, frame, flow.cells, layout.lines, layout.u0, layout.u1) : null;
+    // Text that was dragged somewhere else pushes nothing.
+    const stays = !!now && frame === block!.frame && Math.abs(flow.v - t.text.lift - block!.lines[0].v) < 0.5 * now.line, seen = stays ? now.box.map((v) => Math.round(v * 5)).join() : '';
+    if (seen !== t.seen) {
+      t.seen = seen; t.over = null;
+      if (stays) {
+        t.below ??= this.belowOn(t);
+        t.below.reset(); t.below.push(block!, now);
+        if (t.below.short > 1 && t.shape.height > 160) {
+          t.below.reset(); t.below.push(block!, now, true);
+          t.over = t.below.share({ flow, frame, lay: layout }, block!);
+        }
+      }
+      // The first lines that run past the end make the page number under them disappear, so they count too.
+      const { over } = t, past = over?.units.filter((u) => u.page && u.g === over.me).length ?? 0, key = stays ? t.below!.key + (over ? `/${over.pages.length}/${Math.min(4, past)}` : '') : '';
+      if (key !== t.key) { t.key = key; t.step++; t.base?.close(); t.base = null; }
+    }
+    return stays ? t.below : null;
+  }
+  private belowOn(t: Pick<Typing, 'entry' | 'shape' | 'things'>): Below {
+    const v = t.shape.toView;
+    return new Below(t.shape, t.things, annotsOf(this.doc, this.doc.page(t.entry.num)).flatMap((a) => { const b = rectOf(this.doc, a.dict); return b ? [{ id: a.id, box: boxOf(v, b), rides: a.type !== 'Widget' || a.hidden }] : []; }));
+  }
+  /** Moves what has to go down. */
+  private carryOut(b: Below, e: PageEdit, shape: PageShape): void { b.carryOut(e); this.sink(e, shape, b.goals(null)); }
+  /** Moves notes, links and boxes to fill in. */
+  private sink(e: PageEdit, shape: PageShape, goals: ReadonlyMap<number, Goal>, far = (g: Goal): number => g.d): void {
+    const back = invert(shape.toView) ?? ID;
+    moveAnnots(e.change, e.num, new Map([...goals].map(([id, g]) => [id, [back[2] * far(g), back[3] * far(g)] as const])));
   }
 
   /** The open text by itself on clear paper. */
@@ -576,26 +634,33 @@ export class Editor {
     this.writeFonts(c, flow);
     e.insert(e.end(), emitText(e, e.end(), frame, flow, layout));
     e.finish();
+    const pad = 0.4 * flow.base + 2, b = boxOf(t.shape.toView, areaOf(frame, layout)), { width } = t.shape, height = Math.max(t.shape.height, t.over ? b[3] + pad : 0);
+    // On a full page the paper gets longer while somebody types.
+    if (height > t.shape.height) { const longer = [...boxOf(invert(t.shape.toView) ?? ID, [0, 0, width, height])]; c.setPage(num, { MediaBox: longer, CropBox: longer }); }
     const doc = this.small(this.doc.onePage(num, c));
-    const pad = 0.4 * flow.base + 2, b = boxOf(t.shape.toView, areaOf(frame, layout));
     const x0 = Math.floor(Math.max(0, b[0] - pad) * scale), y0 = Math.floor(Math.max(0, b[1] - pad) * scale);
-    const x1 = Math.ceil(Math.min(t.shape.width, b[2] + pad) * scale), y1 = Math.ceil(Math.min(t.shape.height, b[3] + pad) * scale);
+    const x1 = Math.ceil(Math.min(width, b[2] + pad) * scale), y1 = Math.ceil(Math.min(height, b[3] + pad) * scale);
     if (x1 <= x0 || y1 <= y0) { doc.close(); return { x: 0, y: 0, scale, width: 1, height: 1, data: new Uint8ClampedArray(4) }; }
     const p = doc.draw(0, { scale, region: { x: x0, y: y0, width: x1 - x0, height: y1 - y0 }, clear: true, annotations: false });
     doc.close();
     return { x: x0 / scale, y: y0 / scale, scale, ...p };
   }
   /** The page without the open text. */
-  textBase(scale: number, region?: { x: number; y: number; width: number; height: number }): Picture | null {
+  textBase(scale: number, region?: { x: number; y: number; width: number; height: number }): (Picture & { step: number }) | null {
     const t = this.typing;
     if (!t) return null;
     if (!t.base) {
       const c = this.doc.change(), e = new PageEdit(c, t.entry.num, t.content);
       if (t.text.block) replaceText(e, t.text.block, null);
+      const way = this.makeWay(t);
+      if (way && t.over) { // what will be on a new page is gone from here
+        way.carryOver(t.over, null, t.text.block!, (n) => (n ? null : e));
+        this.sink(e, t.shape, way.goals(t.over), (g) => (g.page ? 1e4 : g.d));
+      } else if (way) this.carryOut(way, e, t.shape);
       e.finish();
       t.base = this.small(this.doc.onePage(t.entry.num, c));
     }
-    return t.base.draw(0, { scale, region });
+    return { ...t.base.draw(0, { scale, region }), step: t.step };
   }
 
   /** Ends typing. The changed text becomes part of the page. */
@@ -604,14 +669,40 @@ export class Editor {
     this.typing = null;
     t?.base?.close();
     if (!t || !keep || !t.text.changed || (!t.text.block && t.text.empty)) return { info: this.info(), picked: t?.thing ? [t.thing] : [] };
-    const area = this.textBox(t);
+    const area = this.textBox(t), way = this.makeWay(t);
     const { flow, frame, block, empty } = t.text, c = this.doc.change(), e = new PageEdit(c, t.entry.num, t.content);
     this.writeFonts(c, flow);
-    if (block) replaceText(e, block, empty ? null : flow, frame);
-    else e.insert(e.end(), emitText(e, e.end(), frame, flow, t.text.layout));
-    e.finish();
+    let more = 0;
+    if (way && t.over) more = this.carryOver(way, t, e);
+    else {
+      if (block) replaceText(e, block, empty ? null : flow, frame);
+      else e.insert(e.end(), emitText(e, e.end(), frame, flow, t.text.layout));
+      if (way) this.carryOut(way, e, t.shape);
+      e.finish();
+    }
     const info = this.apply(c, block ? (empty ? 'Delete text' : 'Edit text') : 'Add text', t.entry.id);
-    return { info, picked: empty ? [] : this.refind(t.entry.id, [{ kind: 'text', corners: area }]) };
+    return { info, more, picked: empty ? [] : this.refind(t.entry.id, [{ kind: 'text', corners: area }]) };
+  }
+  /** The page is too small for all of it: the last part goes onto new pages right after this one. Gives how many. */
+  private carryOver(way: Below, t: Typing, e: PageEdit): number {
+    const c = e.change, { block, flow, frame, layout } = t.text, own = { flow, frame, lay: layout }, edits = [e];
+    let after = t.entry.id;
+    const sheet = (n: number): PageEdit => {
+      while (edits.length <= n) {
+        after = addLike(c, after, e.num);
+        const x = new PageEdit(c, c.pages.find((p) => p.id === after)!.num, emptyPage());
+        copyThings(x, t.things.filter((k) => k.back && (k.kind === 'image' || (k.shapes.length < 4 && area(k.box) > 0.85 * area(t.shape.box)))), ID); // a coloured page stays coloured
+        edits.push(x);
+      }
+      return edits[n];
+    };
+    const all = way.share(own, block!), goals = way.goals(all);
+    way.carryOver(all, own, block!, sheet);
+    for (const g of goals.values()) sheet(g.page);
+    for (const x of edits) x.finish();
+    this.sink(e, t.shape, goals);
+    edits.forEach((x, n) => { if (n) carryAnnots(c, e.num, x.num, new Set([...goals].filter(([, g]) => g.page === n).map(([id]) => id))); });
+    return edits.length - 1;
   }
   private textBox(t: Typing): number[] {
     const v = t.text.view(), f = v.frame, out: number[] = [];

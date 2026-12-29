@@ -4,21 +4,24 @@ import { PenLine } from 'lucide-react';
 import type { FieldValue, FieldView, ThingView } from '../engine/editor.ts';
 import type { Spot } from './Desk.tsx';
 import { boxOfCorners } from './hit.ts';
-import { endText, fillIn, get, set, useApp } from './store.ts';
+import { closing, endText, fillIn, get, set, useApp } from './store.ts';
 import { css } from './ui.tsx';
 
 export function FieldLayer({ spot, zoom, drawn }: { spot: Spot; zoom: number; drawn: number }) {
-  const { page } = spot, now = useApp((s) => s.fields[page.rev]), things = useApp((s) => s.things[page.rev]), last = useRef<FieldView[]>([]);
+  const { page } = spot, now = useApp((s) => s.fields[page.rev]), things = useApp((s) => s.things[page.rev]), last = useRef<{ rev: number; list: FieldView[] }>({ rev: 0, list: [] });
+  // While somebody types, boxes below go down to make room. They stay there until the changed page has been read.
+  const lower = useApp((s) => (s.text?.page === page.id ? s.text.below.fields : null)), down = useRef<Record<number, number | null>>({});
+  if (lower) down.current = lower; else if (now && (last.current.rev !== page.rev || !closing())) down.current = {};
   // While a changed page is read again the boxes stay, so the cursor does too.
-  if (now) last.current = now;
-  if (!last.current.length) return null;
-  return <div className="fields">{last.current.map((f) => <Field key={f.id} f={f} page={page.id} zoom={zoom} fresh={drawn === page.rev && !!now} things={things} />)}</div>;
+  if (now) last.current = { rev: page.rev, list: now };
+  if (!last.current.list.length) return null;
+  return <div className="fields">{last.current.list.map((f) => down.current[f.id] !== null && <Field key={f.id} f={f} down={down.current[f.id] ?? 0} page={page.id} zoom={zoom} fresh={drawn === page.rev && !!now} things={things} />)}</div>;
 }
 
 const start = (): void => { if (get().text) void endText(); if (get().picked || get().pagesPicked.length) set({ picked: null, pagesPicked: [] }); };
 
-function Field({ f, page, zoom, fresh, things }: { f: FieldView; page: number; zoom: number; fresh: boolean; things?: ThingView[] }) {
-  const c = f.corners, w = Math.hypot(c[2] - c[0], c[3] - c[1]) * zoom, h = Math.hypot(c[6] - c[0], c[7] - c[1]) * zoom, angle = Math.atan2(c[3] - c[1], c[2] - c[0]);
+function Field({ f, down, page, zoom, fresh, things }: { f: FieldView; down: number; page: number; zoom: number; fresh: boolean; things?: ThingView[] }) {
+  const c = down ? f.corners.map((v, i) => (i % 2 ? v + down : v)) : f.corners, w = Math.hypot(c[2] - c[0], c[3] - c[1]) * zoom, h = Math.hypot(c[6] - c[0], c[7] - c[1]) * zoom, angle = Math.atan2(c[3] - c[1], c[2] - c[0]);
   const place: CSSProperties = { left: c[0] * zoom, top: c[1] * zoom, width: w, height: h, rotate: Math.abs(angle) > 1e-3 ? `${angle}rad` : undefined }, label = f.label || 'Box to fill in';
   const send = (v: FieldValue): Promise<boolean> => fillIn(page, f.id, v), finger = useRef(false);
   if (f.kind === 'tick' || f.kind === 'radio') return <button type="button" role={f.kind === 'tick' ? 'checkbox' : 'radio'} aria-checked={f.on} aria-label={label} title={f.label} className="fill" style={place} onFocus={start} onClick={() => void send(!f.on)} />;

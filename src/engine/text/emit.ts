@@ -1,6 +1,6 @@
 // Writes a block of text as page instructions, and reads its own notes back later.
 import { matText, samePaint, type PageEdit, type Place } from '../content/patch.ts';
-import { boxOf, growth, ID, invert, mul, type Box, type Mat } from '../core/matrix.ts';
+import { boxOf, growth, ID, invert, join, mul, type Box, type Mat } from '../core/matrix.ts';
 import { encodeText } from '../core/bytes.ts';
 import type { Change } from '../core/doc.ts';
 import { Ref } from '../core/objects.ts';
@@ -145,19 +145,32 @@ function lineBars(f: Flow, l: LaidLine, kind: 'under' | 'strike', out: { u0: num
   }
 }
 
-/** Replaces a block by its edited version, or removes it. It stays at the same height in the pile unless a place is given. */
-export function replaceText(edit: PageEdit, b: TextBlock, next: Flow | null, frame = b.frame, at?: Place): void {
+/** Replaces a block by its edited version, or removes it. It stays at the same height in the pile unless a place is given. `cut` gives the outlines that cut it off. */
+export function replaceText(edit: PageEdit, b: TextBlock, next: Flow | null, frame = b.frame, at?: Place, cut?: (p: Place) => string): void {
+  replaceParts(edit, b, next ? [{ flow: next, frame, cut }] : [], at);
+}
+/** The same for a block that falls apart into several. With a layout, the lines stay exactly as they are there. */
+export function replaceParts(edit: PageEdit, b: TextBlock, parts: readonly { flow: Flow; frame: Frame; lay?: Layout; cut?: (p: Place) => string }[], at?: Place): void {
   let last = b.glyphs[0].show;
   for (const g of b.glyphs) if (g.show.part.index > last.part.index || (g.show.part === last.part && g.show.start > last.start)) last = g.show;
   const note = noteOf(last.mark), own = note && b.glyphs.every((g) => noteOf(g.show.mark) === note) ? note : null;
   if (own) edit.deleteMark(own);
   else { edit.removeGlyphs(b.glyphs); for (const r of b.rules) edit.deleteItem(r); }
-  if (!next || !next.cells.some((c) => c.code)) return;
-  const lay = layOut(next), need = areaOf(frame, lay), clip = last.state.clip;
+  const list = parts.filter((x) => x.flow.cells.some((c) => c.code)).map((x) => ({ ...x, lay: x.lay ?? layOut(x.flow) })), clip = last.state.clip;
+  if (!list.length) return;
+  const need = list.map((x) => areaOf(x.frame, x.lay)).reduce((a, c) => join(a, c));
   // Text that was partly hidden stays partly hidden, but only when all of it was cut off the same way.
   const old = b.glyphs.every((g) => g.show.state.clip === clip) ? boxOf(frameMat(b.frame), [b.u0, b.bottom, b.u1, b.top]) : undefined;
   const p = at ?? (own ? edit.placeFrom(own.part, last.level.parent!, own.close, last.level.outside, need, old) : edit.placeAfter(last, need, old));
-  edit.insert(p, emitText(edit, p, frame, next, lay));
+  edit.insert(p, list.map((x) => { const outline = x.cut?.(p), text = emitText(edit, p, x.frame, x.flow, x.lay); return outline ? `q ${outline}\n${text}\nQ` : text; }).join('\n'));
+}
+
+/** The outlines that cut into the letters of a block, for when it is moved by t: letters can be cut to a shape, like a pattern in a box. */
+export function cutInto(edit: PageEdit, p: Place, b: TextBlock, t: Mat): string {
+  const { clip } = b.glyphs[0].show.state;
+  if (!clip || !b.glyphs.every((g) => g.show.state.clip === clip)) return '';
+  const size = Math.max(...b.cells.map((c) => c.style.size)), a = 0.12 * size, first = b.lines[0].v, last = b.lines[b.lines.length - 1].v;
+  return edit.cutOut(p, clip, boxOf(frameMat(b.frame), [b.u0 + a, last + a, b.u1 - a, first + 0.6 * size]), t);
 }
 
 /** Moves, turns or resizes text that runs from top to bottom. The letters stay as they are. */

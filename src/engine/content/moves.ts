@@ -2,8 +2,8 @@
 import { ID, invert, type Mat } from '../core/matrix.ts';
 import { Name } from '../core/objects.ts';
 import { num } from '../core/writer.ts';
-import { emitText, moveVertical, replaceText } from '../text/emit.ts';
-import { flowOf, layOut } from '../text/flow.ts';
+import { cutInto, emitText, moveVertical, replaceParts, replaceText } from '../text/emit.ts';
+import { flowOf, layOut, linesOf } from '../text/flow.ts';
 import { moveFlow } from '../text/session.ts';
 import type { TextBlock } from '../text/model.ts';
 import { matText, type PageEdit, type Place } from './patch.ts';
@@ -28,7 +28,12 @@ export function moveThings(edit: PageEdit, things: Thing[], t: Mat): void {
 function moveText(edit: PageEdit, b: TextBlock, t: Mat, at?: Place): void {
   if (b.vertical) { moveVertical(edit, b, t, at); return; }
   const m = moveFlow(flowOf(b), b.frame, t);
-  replaceText(edit, b, m.flow, m.frame, at);
+  replaceText(edit, b, m.flow, m.frame, at, (p) => cutInto(edit, p, b, t));
+}
+
+/** Moves some lines of a text further than others. They become texts of their own. */
+export function moveLines(edit: PageEdit, b: TextBlock, parts: readonly { from: number; to: number; t: Mat }[]): void {
+  replaceParts(edit, b, parts.map(({ from, to, t }) => { const l = linesOf(b, from, to); return { ...moveFlow(flowOf(l), b.frame, t), cut: (p: Place) => cutInto(edit, p, l, t) }; }));
 }
 
 /** Brings things in front of everything else, or puts them behind: at a given spot, or at the very start. */
@@ -49,7 +54,7 @@ export function copyThings(edit: PageEdit, things: Thing[], t: Mat): void {
 function drawThings(edit: PageEdit, things: Thing[], t: Mat, at: Place, copy = false): string {
   const out: string[] = [];
   for (const x of things) {
-    if (x.block && !x.block.vertical) { const m = moveFlow(flowOf(x.block), x.block.frame, t); out.push(emitText(edit, at, m.frame, m.flow, layOut(m.flow))); continue; }
+    if (x.block && !x.block.vertical) { const m = moveFlow(flowOf(x.block), x.block.frame, t); const cut = cutInto(edit, at, x.block, t), text = emitText(edit, at, m.frame, m.flow, layOut(m.flow)); out.push(cut ? `q ${cut}\n${text}\nQ` : text); continue; }
     if (x.block) continue;
     const body = x.items.map((i) => edit.copyOf(at, i, t)).join('\n');
     out.push(x.mark || (copy && x.kind === 'shape') ? `/${GROUP_MARK} BMC\nq ${matText(ID)} cm\n${body}\nQ EMC` : body);

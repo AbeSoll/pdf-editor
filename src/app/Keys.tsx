@@ -13,6 +13,16 @@ export function Keys({ list }: { list: Spot[] }) {
   const open = !!text;
   useEffect(() => { keys.field = ref.current; const f = ref.current!; f.value = BLANK; return () => { keys.field = null; }; }, []);
   useEffect(() => { if (open) keys.focus(); else if (!keys.hold && document.activeElement === ref.current) ref.current?.blur(); composing.current = false; if (ref.current) ref.current.value = BLANK; }, [open]);
+  // The view follows the cursor, so that a new line is seen at once.
+  const pressed = useRef(0);
+  useEffect(() => {
+    const desk = ref.current?.closest('.desk');
+    if (!open || !desk || performance.now() - pressed.current > 3000) return;
+    const eye = window.visualViewport, high = Math.max(80, Math.min(desk.clientHeight, eye ? eye.offsetTop + eye.height - desk.getBoundingClientRect().top : Infinity)); // a keyboard on the screen may cover the lower part
+    const room = Math.min(36, high / 8), low = at.top + at.height + room - high, right = at.left + room - desk.clientWidth;
+    if (desk.scrollTop < low) desk.scrollTop = low; else if (desk.scrollTop > at.top - 8) desk.scrollTop = at.top - room;
+    if (desk.scrollLeft < right) desk.scrollLeft = right; else if (desk.scrollLeft > at.left - 8) desk.scrollLeft = at.left - room;
+  }, [open, at.top, at.left, at.height]);
   const clean = (): void => { const f = ref.current!; f.value = BLANK; f.setSelectionRange(1, 1); };
 
   return (
@@ -20,6 +30,7 @@ export function Keys({ list }: { list: Spot[] }) {
       ref={ref} className="keys" style={at} aria-label="Text on the page" autoComplete="off" autoCorrect="off" spellCheck={false} disabled={false} tabIndex={open ? 0 : -1}
       onInput={(e) => {
         const f = e.currentTarget, v = f.value;
+        pressed.current = performance.now();
         if (!open) { clean(); return; }
         if (composing.current || (e.nativeEvent as InputEvent).isComposing) { type({ do: 'compose', text: v.replaceAll(BLANK, ''), done: false }); return; }
         if (!v.includes(BLANK) && !v) type({ do: 'delete', unit: 'back' }); else { const t = v.replaceAll(BLANK, ''); if (t) type({ do: 'insert', text: t }); }
@@ -35,6 +46,7 @@ export function Keys({ list }: { list: Spot[] }) {
         if (t) type({ do: 'insert', text: t }); else if (pic) void insertPicture(pic); else say('There is nothing to paste that fits here.');
       }}
       onKeyDown={(e) => {
+        pressed.current = performance.now();
         if (!open || e.nativeEvent.isComposing) return;
         const cmd = e.ctrlKey || e.metaKey, mac = /Mac|iP(hone|ad)/.test(navigator.platform), word = mac ? e.altKey : e.ctrlKey, extend = e.shiftKey;
         const done = (): void => { e.preventDefault(); e.stopPropagation(); };

@@ -12,37 +12,45 @@ import { useSteady } from './ui.tsx';
 const path = (p: readonly number[], z: number): string => { let s = ''; for (let i = 0; i < p.length; i += 2) s += `${i ? 'L' : 'M'}${p[i] * z} ${p[i + 1] * z}`; return `${s}Z`; };
 
 export function TextLayer({ spot, zoom }: { spot: Spot; zoom: number }) {
-  const ui = useApp((s) => s.text)!, base = useRef<HTMLCanvasElement>(null), over = useRef<HTMLCanvasElement>(null), ready = useRef(false), changed = ui.changed, steady = useSteady();
-  const { page } = spot, scale = drawScale(page.width, page.height, zoom * density());
+  const ui = useApp((s) => s.text)!, base = useRef<HTMLCanvasElement>(null), over = useRef<HTMLCanvasElement>(null), changed = ui.changed, steady = useSteady();
+  const { page } = spot, scale = drawScale(page.width, page.height, zoom * density()), { step } = ui.below, key = `${page.id}/${page.rev}/${scale}`;
+  /** What the picture of the page behind the text shows: for which page and size, and how often other things had made room. */
+  const behind = useRef({ key: '', step: -1 }), wanted = useRef(''), late = useRef<ReturnType<typeof setTimeout>>(undefined);
+  wanted.current = key;
 
-  // The page without this text, drawn ahead of time so the first key shows at once.
+  // The page without this text, drawn ahead of time so the first key shows at once. When other things make room for the text, it is drawn again.
   useEffect(() => {
     let live = true;
-    typed.page = page.id; typed.base = null; ready.current = false;
-    const c = base.current!;
+    typed.page = page.id;
+    if (behind.current.key !== key) typed.base = null;
     later(20, () => !live, 'textBase', scale).then((p) => {
-      if (!live || !p) return;
+      const c = base.current;
+      if (wanted.current !== key || !p || !c) return;
       paint(c, p); c.dataset.points = String(page.width);
-      typed.base = c; ready.current = true;
-      if (useApp.getState().text?.changed) c.style.visibility = 'visible';
+      typed.base = c; behind.current = { key, step: p.step };
       show();
     }, (e) => { if (!(e instanceof Skipped)) console.error(e); });
     return () => { live = false; };
-  }, [page.id, page.rev, scale]); // eslint-disable-line
+  }, [key, step]); // eslint-disable-line
+  useEffect(() => () => { wanted.current = ''; clearTimeout(late.current); }, []);
   // A new zoom needs a new picture of the text.
   useEffect(() => { if (useApp.getState().text?.changed) type(); }, [scale]);
 
-  const show = (): void => {
+  const show = (hurry = false): void => {
     const t = useApp.getState().text, c = over.current, p = t?.picture;
+    clearTimeout(late.current);
     if (!c || !base.current) return;
-    const on = !!t?.changed && ready.current;
-    base.current.style.visibility = c.style.visibility = on ? 'visible' : 'hidden';
+    const on = !!t?.changed && behind.current.key === wanted.current;
+    base.current.style.visibility = on ? 'visible' : 'hidden';
+    // Longer text waits a moment for the things below it, so that both are seen to move together.
+    if (on && !hurry && behind.current.step < t.below.step) { late.current = setTimeout(() => show(true), 200); return; }
+    c.style.visibility = on ? 'visible' : 'hidden';
     if (!on || !p) return;
     paint(c, p);
     const z = useApp.getState().zoom / p.scale;
     Object.assign(c.style, { left: `${p.x * p.scale * z}px`, top: `${p.y * p.scale * z}px`, width: `${p.width * z}px`, height: `${p.height * z}px` });
   };
-  useEffect(show, [ui.picture, changed, zoom]);
+  useEffect(() => show(), [ui.picture, changed, zoom]); // eslint-disable-line
 
   // ---- Mouse and finger ----
   const drag = useRef<{ kind: 'mark' | 'move' | 'left' | 'right'; x: number; y: number; unit: 'letter' | 'word' | 'paragraph' } | null>(null);
@@ -72,9 +80,11 @@ export function TextLayer({ spot, zoom }: { spot: Spot; zoom: number }) {
   const frame = [...at(0, -1, -1), ...at(1, 1, -1), ...at(2, 1, 1), ...at(3, -1, 1)], c = ui.caret, wide = Math.max(1.5, Math.min(3, zoom * 0.9));
   const mid = (i: number, j: number): [number, number] => [(frame[i * 2] + frame[j * 2]) / 2, (frame[i * 2 + 1] + frame[j * 2 + 1]) / 2], [lx, ly] = mid(0, 3), [rx, ry] = mid(1, 2);
   const angle = (Math.atan2(dy, dx) * 180) / Math.PI, gx = frame[0] + dx * 13 + ux * -13, gy = frame[1] + dy * 13 + uy * -13;
+  const beyond = ui.below.full ? Math.max(b[5], b[7]) - page.height : 0; // so far the text runs past the end of the page
   return (
     <div className="typing">
       <canvas ref={base} className="paper" style={{ visibility: 'hidden' }} />
+      {beyond > 0 && <span className="longer" style={{ height: (beyond + 16) * z }} />}
       <canvas ref={over} className="words" style={{ visibility: 'hidden' }} />
       <svg className="marks" width="100%" height="100%">
         {ui.marks.map((m, i) => <path key={i} d={path(m, z)} className="marked" />)}

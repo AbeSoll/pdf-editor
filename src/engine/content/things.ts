@@ -83,8 +83,9 @@ function whole(items: (Path | Shade)[], total: Map<Part, number>, order: Map<Pag
   return out;
 }
 
+const white = (c: number): boolean => c >> 16 >= 0xfd && ((c >> 8) & 255) >= 0xfd && (c & 255) >= 0xfd;
 /** White on white, or completely see-through. */
-const unseen = (i: PageItem): boolean => i.kind === 'path' && (!i.fill || i.state.fillAlpha === 0 || (i.state.fill.rgb >= 0xfdfdfd && !i.state.fill.pattern)) && (!i.stroke || i.state.strokeAlpha === 0 || (i.state.stroke.rgb >= 0xfdfdfd && !i.state.stroke.pattern));
+export const unseen = (i: PageItem): boolean => i.kind === 'path' && (!i.fill || i.state.fillAlpha === 0 || (white(i.state.fill.rgb) && !i.state.fill.pattern)) && (!i.stroke || i.state.strokeAlpha === 0 || (white(i.state.stroke.rgb) && !i.state.stroke.pattern));
 
 /** The places a shape really covers: its area when filled, only its lines when not. */
 function pieces(i: Path | Shade): Box[] {

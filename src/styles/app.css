@@ -141,6 +141,8 @@ claude-share:not(:defined) { display: none; }
 .sheet .sharp, .sheet .words, .sheet .ghost { position: absolute; pointer-events: none; transform-origin: 0 0; }
 .editing, .typing { position: absolute; inset: 0; }
 .typing { pointer-events: none; } /* clicks beside the text go to what lies there */
+.sheet:has(> .typing) { z-index: 1; }
+.longer { position: absolute; left: 0; right: 0; top: 100%; background: #fff; box-shadow: 0 6px 6px -3px rgb(6 30 40 / 0.35); }
 .typing .hit, .typing .mover, .typing .side { pointer-events: all; }
 .wait { position: absolute; inset: 0; background: #fff; }
 .marks { position: absolute; inset: 0; overflow: visible; touch-action: pan-x pan-y; }

@@ -44,6 +44,27 @@ export function addAnnots(c: Change, page: number, add: Dict[]): Ref[] {
 
 export const rectOf = (r: Resolver, d: Dict): Box | null => { const n = asNums(r, d.get('Rect'), 4); return n ? normal(n as unknown as Box) : null; };
 
+/** Moves some of them: number → how far to the right and up. */
+export function moveAnnots(c: Change, page: number, by: ReadonlyMap<number, readonly [number, number]>): void {
+  const next = new Map<number, Dict>();
+  for (const a of annotsOf(c, c.page(page))) {
+    const d = by.get(a.id);
+    if (!d) continue;
+    const moved = (o: Obj | undefined): Obj | undefined => { const v = asArray(c, o); return v ? v.map((x, i) => { const list = asArray(c, x); return list ? moved(list)! : Math.round((asNum(c, x, 0) + d[i % 2]) * 1000) / 1000; }) : o; };
+    next.set(a.id, a.dict.with(Object.fromEntries(['Rect', 'QuadPoints', 'Vertices', 'L', 'CL', 'InkList'].filter((k) => a.dict.has(k)).map((k) => [k, moved(a.dict.get(k))]))));
+  }
+  if (next.size) putAnnots(c, page, next);
+}
+
+/** Takes some of them over to another page. */
+export function carryAnnots(c: Change, from: number, to: number, ids: ReadonlySet<number>): void {
+  const list = annotsOf(c, c.page(from)).filter((a) => ids.has(a.id));
+  if (!list.length) return;
+  const refs = list.map((a) => { const d = a.dict.with({ P: new Ref(to) }); if (a.id < 0) return c.add(d); c.put(a.id, d); return new Ref(a.id); });
+  putAnnots(c, from, new Map(list.map((a) => [a.id, null])));
+  c.setPage(to, { Annots: [...(asArray(c, c.page(to).get('Annots')) ?? []), ...refs] });
+}
+
 /** The drawing that shows it: the ordinary one, or the one for its present state. */
 export function lookOf(r: Resolver, d: Dict): { obj: Obj; stream: Stream } | null {
   const n = asDict(r, d.get('AP'))?.get('N'), one = asStream(r, n);

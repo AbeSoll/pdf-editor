@@ -18,8 +18,8 @@ export interface Flow {
   readonly base: number;
   /** True once width, alignment or line distance were changed: then no line stays where it was. */
   readonly free: boolean;
-  /** How far lines may reach when no width was set, so that text does not run off the paper. */
-  readonly room?: readonly [number, number];
+  /** How far lines may reach when no width was set, so that text does not run off the paper or out of its cell. Not used when it is narrower than so many letters. */
+  readonly room?: readonly [number, number, number];
 }
 
 export interface LaidLine {
@@ -43,13 +43,51 @@ export function flowOf(b: TextBlock): Flow {
   return { cells: b.cells, lines: b.lines, align: b.align, left: b.left, right: b.right, axis: b.axis, para: b.para, lead: b.lead, v: b.lines[0]?.v ?? 0, base, free: false };
 }
 
+/** A hyphen at the very end stays, also when the rest of its word is somewhere else now. */
+const whole = (l: Cell[]): Cell[] => (l.at(-1)?.split ? [...l.slice(0, -1), { ...l.at(-1)!, split: false }] : l);
+
+/** Some lines of a block as a block of their own: from the first of them up to, but without, another one. */
+export function linesOf(b: TextBlock, from: number, to: number): TextBlock {
+  const lines = b.lines.slice(from, to), first = lines[0].from, last = lines[lines.length - 1].to, z = b.lines[b.lines.length - 1], broken = from > 0 && b.cells[first - 1]?.t !== '\n';
+  let k = last;
+  while (k < b.cells.length && b.cells[k].t !== '\n') k++;
+  const para = b.cells[k]?.para ?? b.para;
+  return {
+    ...b, cells: whole(b.cells.slice(first, last)).map((c) => (c.line < 0 ? c : { ...c, line: c.line - from })), lines: lines.map((l) => ({ ...l, from: l.from - first, to: l.to - first })),
+    para: broken && !b.cells.slice(first, last).some((c) => c.t === '\n') ? { ...para, first: para.left } : para,
+    u0: Math.min(...lines.map((l) => l.u0)), u1: Math.max(...lines.map((l) => l.u1)), top: lines[0].v + b.top - b.lines[0].v, bottom: lines[lines.length - 1].v - (z.v - b.bottom),
+  };
+}
+
+/** Some lines of an edited text, exactly as they stand. */
+export function cutFlow(f: Flow, l: Layout, from: number, to: number): { flow: Flow; lay: Layout } {
+  const lines = l.lines.slice(from, to), first = lines[0].from, last = lines[lines.length - 1].to, lead = f.cells[first - 1]?.t === '\n' || !first;
+  let k = last;
+  while (k < f.cells.length && f.cells[k].t !== '\n') k++;
+  const para = f.cells[k]?.para ?? f.para, several = f.cells.slice(first, last).some((c) => c.t === '\n');
+  return {
+    flow: { ...f, cells: whole(f.cells.slice(first, last)), para: lead || several ? para : { ...para, first: para.left }, v: lines[0].v },
+    lay: { ...l, lines: lines.map((x, i) => ({ ...x, from: x.from - first, to: x.to - first, soft: x.soft && i < lines.length - 1 })), top: from ? lines[0].v + l.top - l.lines[0].v : l.top, bottom: lines[lines.length - 1].v - (l.lines[l.lines.length - 1].v - l.bottom) },
+  };
+}
+export const shiftLaid = (l: Layout, du: number, dv: number): Layout => ({ u0: l.u0 + du, u1: l.u1 + du, top: l.top + dv, bottom: l.bottom + dv, lines: l.lines.map((x) => ({ ...x, u: x.u.map((v) => v + du), end: x.end + du, v: x.v + dv })) });
+
+/** What stands to the left and right of a text. */
+export interface Walls { left: number; right: number; /** Both are lines of a table or a box. */ cell: boolean }
+
 /** Sets how far lines may reach on this paper. Text that is already further out may stay there. */
-export function onPaper(f: Flow, frame: Frame, page: Box): Flow {
+export function onPaper(f: Flow, frame: Frame, page: Box, walls?: Walls): Flow {
   let lo = Infinity, hi = -Infinity;
   for (const x of [page[0], page[2]]) for (const y of [page[1], page[3]]) { const u = toU(frame, x, y); lo = Math.min(lo, u); hi = Math.max(hi, u); }
   const l = layOut({ ...f, room: undefined }), from = Number.isFinite(l.u0) ? l.u0 : f.left, to = Number.isFinite(l.u1) ? l.u1 : f.left;
   const margin = (d: number): number => Math.max(6, Math.min(36, d));
-  return { ...f, room: [Math.min(from, lo + margin(hi - to)), Math.max(to, hi - margin(from - lo))] };
+  lo += margin(hi - to); hi -= margin(from - lo);
+  if (!walls) return { ...f, room: [Math.min(from, lo), Math.max(to, hi), 5] };
+  const { left, right } = walls, next: Flow = { ...f, room: [Math.min(from, Math.max(lo, left)), Math.max(to, Math.min(hi, right)), left > lo || right < hi ? 2 : 5] };
+  if (!walls.cell || f.lines.length !== 1 || f.align !== 'left' || f.right !== null || f.cells.some((c) => c.t === '\n')) return next;
+  // One line in the middle or at the right side of its cell stays there.
+  const a = from - left, b = right - to, align: Align = Math.abs(a - b) < 0.12 * f.base && a > 0.6 * f.base ? 'center' : b < 0.4 * f.base && a > 1.5 * f.base ? 'right' : 'left', axis = align === 'center' ? (from + to) / 2 : to;
+  return align === 'left' ? next : { ...next, align, axis, lines: f.lines.map((l) => ({ ...l, base: axis })) };
 }
 
 const wideChar = (t: string): boolean => { const c = t.codePointAt(0) ?? 0; return (c >= 0x2e80 && c < 0xd7a4) || (c >= 0xf900 && c < 0xfb00) || (c >= 0xff00 && c < 0xffef) || c >= 0x20000; };
@@ -69,8 +107,8 @@ export function layOut(f: Flow): Layout {
   // Without a set width the paper is the limit, unless there is hardly any room left anyway.
   const paper = (start: number): number => {
     if (!f.room) return Infinity;
-    const [lo, hi] = f.room, w = f.align === 'center' ? 2 * Math.min(f.axis - lo, hi - f.axis) : f.align === 'right' ? f.axis - lo : hi - start;
-    return w > 5 * f.base ? w : Infinity;
+    const [lo, hi, least] = f.room, w = f.align === 'center' ? 2 * Math.min(f.axis - lo, hi - f.axis) : f.align === 'right' ? f.axis - lo : hi - start;
+    return w > least * f.base ? w : Infinity;
   };
 
   /** The original line starting at cell i, if it can stay. Gives the cell after it. */

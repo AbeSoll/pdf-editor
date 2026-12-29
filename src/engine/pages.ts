@@ -37,6 +37,12 @@ export function addBlank(c: Change, after: number | null, width: number, height:
   return place(c, [entry(c, Dict.of({ MediaBox: [0, 0, width, height], Resources: new Dict() }))], after)[0];
 }
 
+/** A blank page of the same size, turned the same way. */
+export function addLike(c: Change, after: number, num: number): number {
+  const p = c.page(num);
+  return place(c, [entry(c, Dict.of({ MediaBox: p.get('MediaBox'), CropBox: p.get('CropBox'), Rotate: p.get('Rotate'), UserUnit: p.get('UserUnit'), Resources: new Dict() }))], after)[0];
+}
+
 /** Copies of pages, each right behind the last one that was picked. */
 export function copyPages(c: Change, ids: number[]): number[] {
   const from = c.pages.filter((p) => ids.includes(p.id)), taken = takenNames(c, c.doc.root), out: PageEntry[] = [];

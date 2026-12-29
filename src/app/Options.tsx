@@ -1,12 +1,12 @@
 // The bar under the title: it always shows what can be done with what is selected.
-import { AlignCenter, AlignJustify, AlignLeft, AlignRight, ArrowDown, ArrowUp, Bold, BringToFront, Check, Copy, FileDown, ImageUp, Italic, Pencil, RotateCcw, RotateCw, SendToBack, Strikethrough, Trash2, Underline } from 'lucide-react';
+import { AlignCenter, AlignJustify, AlignLeft, AlignRight, ArrowDown, ArrowDownFromLine, ArrowUp, Bold, BringToFront, Check, Copy, FileDown, ImageUp, Italic, Pencil, RotateCcw, RotateCw, SendToBack, Strikethrough, Trash2, Underline } from 'lucide-react';
 import type { Align } from '../engine/text/model.ts';
 import type { FamilyId } from '../engine/fonts/library.ts';
 import type { ShapeKind } from '../engine/content/add.ts';
 import { pickFiles } from './files.ts';
 import { boxOfCorners } from './hit.ts';
 import { keys } from './Keys.tsx';
-import { arrangePicked, copyPages, deletePages, duplicatePicked, endText, get, movePicked, pickedThings, recolorPicked, removePicked, replacePicture, savePages, set, shiftPages, startText, styleText, turnPages, type, useApp } from './store.ts';
+import { arrangePicked, copyPages, deletePages, duplicatePicked, endText, get, movePicked, pickedThings, recolorPicked, removePicked, replacePicture, savePages, set, setPush, shiftPages, startText, styleText, turnPages, type, useApp } from './store.ts';
 import { ColorPick, MARKERS, Pick, Stepper, Tool } from './ui.tsx';
 
 const OURS: [string, string][] = [['sans', 'Arial'], ['serif', 'Times New Roman'], ['humanist', 'Calibri'], ['book', 'Cambria'], ['mono', 'Courier New'], ['hand', 'Handwriting'], ['script', 'Elegant script'], ['pen', 'Pen']];
@@ -41,7 +41,7 @@ function FontPick({ value }: { value: string | null }) {
 }
 
 function TextOptions() {
-  const t = useApp((s) => s.text)!, l = t.look, stay = { onMouseDown: (e: React.MouseEvent) => e.preventDefault() };
+  const t = useApp((s) => s.text)!, push = useApp((s) => s.push), l = t.look, stay = { onMouseDown: (e: React.MouseEvent) => e.preventDefault() };
   const align = (a: Align): void => type({ do: 'align', align: a });
   return (
     <div className="options" role="toolbar" aria-label="Text">
@@ -58,6 +58,7 @@ function TextOptions() {
         {([['left', AlignLeft, 'Left'], ['center', AlignCenter, 'Middle'], ['right', AlignRight, 'Right'], ['justify', AlignJustify, 'Both sides straight']] as const).map(([a, Icon, name]) => <Tool key={a} icon={<Icon size={18} />} label={name} on={l.align === a} {...stay} onClick={() => align(a)} />)}
       </span>
       <Pick label="Space between lines" value={Math.round(l.lead * 100) / 100} list={[[1, 'Lines 1.0'], [1.15, 'Lines 1.15'], [1.2, 'Lines 1.2'], [1.5, 'Lines 1.5'], [2, 'Lines 2.0']]} other={(v) => `Lines ${v}`} onPick={(lead) => { type({ do: 'spacing', lead }); keys.focus(); }} className="lines" />
+      {t.thing && <Tool icon={<ArrowDownFromLine size={18} />} label="Things below move down by themselves" on={push} {...stay} onClick={() => setPush(!push)} />}
       <span className="end">
         <Tool icon={<Trash2 size={18} />} label="Delete this text" className="danger" {...stay} onClick={() => { type({ do: 'all' }, { do: 'delete', unit: 'back' }); void endText(); }} />
         <Tool text icon={<Check size={18} />} label="Done" className="strong" onClick={() => void endText()} />

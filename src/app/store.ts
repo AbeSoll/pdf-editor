@@ -46,6 +46,8 @@ interface State {
   /** Pages picked in the list of pages. */
   pagesPicked: number[];
   text: TextUi | null;
+  /** Things below move down by themselves when text gets longer. */
+  push: boolean;
   fonts: string[];
   /** Look of new text, and of pens and shapes. */
   look: NewLook;
@@ -58,7 +60,7 @@ interface State {
 
 export const useApp = create<State>(() => ({
   doc: null, name: '', original: '', practice: false, readOnly: false, warnings: [], busy: null, dialog: null, toasts: [], tool: 'edit', zoom: 1.3, fit: 'width', current: 0, panel: false, finding: false,
-  find: { query: '', exact: false, hits: {}, at: null, busy: false }, things: {}, fields: {}, signAt: null, picked: null, pagesPicked: [], text: null, fonts: [],
+  find: { query: '', exact: false, hits: {}, at: null, busy: false }, things: {}, fields: {}, signAt: null, picked: null, pagesPicked: [], text: null, push: true, fonts: [],
   look: { family: 'sans', size: 14, color: 0 }, pen: { color: 0x1746a2, width: 2 }, marker: 0xffe45c, shape: { kind: 'rect', color: 0xc8322b, width: 2, fill: null }, signature: null,
 }));
 export const get = useApp.getState, set = useApp.setState;
@@ -426,21 +428,23 @@ export function type(...c: TextCommand[]): void {
       const batch = commands;
       commands = [];
       try {
-        const ui = await later(30, undefined, 'textRun', batch, sharp());
-        if (get().text) set({ text: ui });
+        const ui = await later(30, undefined, 'textRun', batch, sharp()), before = get().text;
+        if (before) set({ text: ui });
+        if (before && ui.below.full && !before.below.full) say(FULL);
         if (ui.missing.length) say(notAvailable(ui.missing));
       } catch (e) { problem(e, 'Typing'); }
     }
     typing = null;
   })();
 }
+const FULL = 'This page is full. When you are done, the last part goes onto a new page.';
 const notAvailable = (m: string[]): string => {
   const list = [...new Set(m)].slice(0, 6).join(' ');
   return /[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/.test(list) ? 'Arabic and Hebrew letters cannot be typed yet.' : `No font has ${m.length > 1 ? 'these signs' : 'this sign'}: ${list}`;
 };
 export async function startText(page: number, thing: string, x: number, y: number, unit: 'letter' | 'word' | 'paragraph' = 'letter'): Promise<void> {
   await endText();
-  const ui = await run('Opening the text', () => ask('textOpen', page, thing, x, y, unit));
+  const ui = await run('Opening the text', () => ask('textOpen', page, thing, x, y, unit, get().push));
   if (ui) set({ text: ui, picked: null, pagesPicked: [] }); else if (get().doc) set({ picked: { page, ids: [thing] } });
 }
 export async function startNewText(page: number, x: number, y: number): Promise<void> {
@@ -501,8 +505,12 @@ async function finishText(keep: boolean, select: boolean): Promise<void> {
   await run('Finishing the text', async () => {
     const r = await ask('textClose', keep);
     if (select) await took(r, t.page); else set({ doc: r.info });
+    set((s) => ({ toasts: s.toasts.filter((x) => x.text !== FULL) }));
+    if (r.more) say(`This page was full. Its last part is on ${r.more === 1 ? 'a new page' : `${r.more} new pages`} now.`, { action: { label: 'Undo', run: () => void undo() }, stay: 9000 });
   });
 }
+/** Turns moving down by itself on or off. */
+export function setPush(push: boolean): void { set({ push }); type({ do: 'push', on: push }); }
 export function styleText(c: StyleChange): void {
   const { text, look } = get();
   if (typeof c.family === 'string' || c.size || c.color !== undefined) set({ look: { ...look, ...(typeof c.family === 'string' ? { family: c.family as FamilyId } : {}), ...(c.size ? { size: c.size } : {}), ...(c.color !== undefined ? { color: c.color } : {}) } });

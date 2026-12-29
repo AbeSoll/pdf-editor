@@ -1,13 +1,15 @@
 // Editing one block of text: cursor, selection, typing, looks, and its own undo.
 import { isBold, isItalic, shownSize, Typist, type StyleChange } from './typing.ts';
-import { flowOf, layOut, onPaper, type Flow, type LaidLine, type Layout } from './flow.ts';
+import { flowOf, layOut, onPaper, type Flow, type LaidLine, type Layout, type Walls } from './flow.ts';
 import type { Box, Mat } from '../core/matrix.ts';
 import { shownName } from '../fonts/library.ts';
 import { fromU, fromV, isBlank, looks, paraAt, style, toU, toV, type Align, type Cell, type Frame, type ParaShape, type Rule, type Style, type TextBlock } from './model.ts';
 
 /** The cursor (f) and the other end of the selection (a), counted in letters. */
 interface Sel { a: number; f: number; /** At the end of a full line instead of the start of the next. */ late: boolean }
-interface Moment { flow: Flow; frame: Frame; sel: Sel }
+interface Moment { flow: Flow; frame: Frame; sel: Sel; /** How far the text went up because the paper ends below it. Null when it was dragged. */ lift: number | null }
+/** The lowest line of a text may get down to v. After that the text goes up, but no further than this. */
+export interface Foothold { v: number; up: number }
 
 export type Move = 'left' | 'right' | 'up' | 'down' | 'home' | 'end' | 'top' | 'bottom' | 'wordLeft' | 'wordRight';
 
@@ -61,6 +63,8 @@ export interface TextView {
   changed: boolean;
 }
 
+const LETTER = /[\p{L}\p{N}]/u, PICTURE = /[\p{Extended_Pictographic}\p{Regional_Indicator}]/u;
+
 export class TextSession {
   /** The text on the page, or null for new text. */
   readonly block: TextBlock | null;
@@ -80,10 +84,12 @@ export class TextSession {
   /** Characters no font could show, since the last look. */
   missing: string[] = [];
 
-  constructor(typist: Typist, source: TextBlock | { frame: Frame; flow: Flow; look: Style }, page: Box) {
-    this.typist = typist;
-    if ('flow' in source) { this.block = null; this.now = { flow: onPaper(source.flow, source.frame, page), frame: source.frame, sel: { a: 0, f: 0, late: false } }; this.next = this.first = source.look; }
-    else { this.block = source; this.now = { flow: onPaper(flowOf(source), source.frame, page), frame: source.frame, sel: { a: 0, f: 0, late: false } }; }
+  private readonly hold: Foothold | null;
+
+  constructor(typist: Typist, source: TextBlock | { frame: Frame; flow: Flow; look: Style }, page: Box, walls?: Walls, hold: Foothold | null = null) {
+    this.typist = typist; this.hold = hold;
+    if ('flow' in source) { this.block = null; this.now = { flow: onPaper(source.flow, source.frame, page), frame: source.frame, sel: { a: 0, f: 0, late: false }, lift: 0 }; this.next = this.first = source.look; }
+    else { this.block = source; this.now = { flow: onPaper(flowOf(source), source.frame, page, walls), frame: source.frame, sel: { a: 0, f: 0, late: false }, lift: 0 }; }
     this.start = this.now;
   }
 
@@ -91,6 +97,8 @@ export class TextSession {
   get frame(): Frame { return this.now.frame; }
   get layout(): Layout { return (this.laid ??= layOut(this.now.flow)); }
   get changed(): boolean { return this.now.flow !== this.start.flow || this.now.frame !== this.start.frame; }
+  /** How far it went up by itself. */
+  get lift(): number { return this.now.lift ?? 0; }
   get empty(): boolean { return !this.now.flow.cells.some((c) => c.code); }
 
   async run(c: Command): Promise<void> {
@@ -123,7 +131,13 @@ export class TextSession {
     if (this.past.length > 500) this.past.shift();
     this.future = [];
     this.lastKind = kind;
-    this.now = { flow, frame: this.now.frame, sel };
+    let { lift } = this.now;
+    if (kind === 'shift') lift = null;
+    else if (this.hold && lift !== null) {
+      const last = layOut(flow).lines.at(-1), up = last ? Math.min(this.hold.up, Math.max(0, this.hold.v - last.v + lift)) : 0;
+      flow = shiftFlow(flow, 0, up - lift); lift = up;
+    }
+    this.now = { flow, frame: this.now.frame, sel, lift };
     this.laid = null;
   }
   private step(from: Moment[], to: Moment[]): void {
@@ -155,6 +169,8 @@ export class TextSession {
     const c = this.flow.cells, before = i > 0 && c[i - 1].t !== '\n' ? i - 1 : -1;
     let k = before >= 0 ? before : i < c.length ? i : i - 1;
     if (k < 0) return this.start.flow.cells[0]?.style ?? this.first!;
+    // After a little picture, go on with the look of the nearest letter.
+    if (PICTURE.test(c[k].t)) for (let d = 1; d < 40; d++) { const n = [k - d, k + d].find((x) => LETTER.test(c[x]?.t ?? '')); if (n !== undefined) { k = n; break; } }
     // After a letter that had to come from another font, go on with the font of the text around it.
     const s = Typist.wanted(c[k].style);
     if (this.typist.shelf.faceOf(s.fontObj)) for (let d = 1; d < 12; d++) {

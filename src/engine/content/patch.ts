@@ -2,7 +2,7 @@
 import { concat, latin1, toLatin1 } from '../core/bytes.ts';
 import type { Change } from '../core/doc.ts';
 import { EOF, isRegular, Lexer } from '../core/lexer.ts';
-import { boxOf, growth, ID, inside, invert, join, mul, tx, ty, type Box, type Mat } from '../core/matrix.ts';
+import { boxOf, grow, growth, ID, inside, invert, join, mul, tx, ty, type Box, type Mat } from '../core/matrix.ts';
 import { asDict, asNums, asStream, Dict, Keyword, Name, PdfString, Ref, resolve, Stream, type Obj, type Resolver } from '../core/objects.ts';
 import { nameText, num, objText, stringText } from '../core/writer.ts';
 import { FIRST_STATE, inlineImage, type Clip, type Form, type Glyph, type GState, type Level, type Mark, type Movable, type PageContent, type PageItem, type Paint, type Part, type Path, type Show } from './read.ts';
@@ -111,6 +111,18 @@ export class PageEdit {
     this.insert(p, this.copyOf(p, i, t));
   }
 
+  /** Moves the points of an outline one by one: `by` says how far each point of the page goes. False when that cannot be done. */
+  reshape(i: Path, by: (x: number, y: number) => readonly [number, number]): boolean {
+    const ctm = i.state.ctm, inv = invert(ctm), full = fullBox(i), after = grow(boxOfPoints(i.lines, by) ?? full, 1);
+    if (!inv || !i.lines.length) return false;
+    const alone = !i.state.mask && !cuts(i.state.clip, full) && !cuts(i.state.clip, this.onPaper(after));
+    if (alone && !i.clips && onlyOutline(i)) { this.put(i.part, i.start, i.outlineEnd, bentOutline(toLatin1(i.part.data, i.start, i.outlineEnd), ctm, inv, by)); return true; }
+    this.deleteItem(i);
+    const p = this.placeFrom(i.part, i.level, i.end, i.after || i.state, after);
+    this.insert(p, this.copyOf(p, i, ID, by));
+    return true;
+  }
+
   /** The "q ... cm" put around something by an earlier move, if that is all there is around it. */
   wrapOf(part: Part, level: Level, start: number, end: number): Level | null {
     if (!level.parent || !level.closed || level.end !== end + 2) return null;
@@ -135,24 +147,29 @@ export class PageEdit {
   }
 
   /** Instructions that draw the item at a place, moved by t, together with the outlines that cut it off. */
-  copyOf(p: Place, i: Movable, t: Mat): string {
-    const full = fullBox(i), back = invert(p.state.ctm) ?? ID, chain: Clip[] = [], stop = new Set<Clip>();
-    let clip = '';
-    for (let c = i.state.clip; c; c = c.parent) {
-      if (c.text || !(i.kind === 'shade' || cutsOne(c, full))) continue;
-      const same = [...stop].some((o) => c!.rect && o.rect && inside(o.own, c!.own)); // a smaller one does it already
-      if (!same) { chain.push(c); stop.add(c); }
-    }
-    for (const c of chain.reverse()) {
-      const m = mul(mul(c.ctm, t), back), undo = invert(m);
-      if (undo && c.rule) clip += `${matText(m)} cm ${toLatin1(c.part.data, c.start, c.end)} ${c.rule} n ${matText(undo)} cm `;
-    }
+  copyOf(p: Place, i: Movable, t: Mat, by?: (x: number, y: number) => readonly [number, number]): string {
+    const back = invert(p.state.ctm) ?? ID, clip = this.cutOut(p, i.state.clip, i.kind === 'shade' ? null : fullBox(i), t, by);
     let body: string;
-    if (i.kind === 'path') body = `${outlineOf(i)} ${i.op}`;
+    const inv = by && invert(i.state.ctm);
+    if (i.kind === 'path') body = `${inv ? bentOutline(outlineOf(i), i.state.ctm, inv, by) : outlineOf(i)} ${i.op}`;
     else if (i.kind === 'image') body = i.obj ? `${this.name(p.part, 'XObject', i.obj)} Do` : toLatin1(i.part.data, i.start, i.end);
     else if (i.kind === 'form') body = `${this.name(p.part, 'XObject', asDict(this.change, i.part.resources.get('XObject'))?.get(i.inner.from!.name) ?? null)} Do`;
     else body = `${this.name(p.part, 'Shading', i.obj)} sh`;
     return `q ${clip}${this.replay(p, this.seenFrom(i, p.part), false, t, i.part)}${matText(mul(mul(i.state.ctm, t), back))} cm ${body} Q`;
+  }
+  /** The outlines that cut something off, moved by t. Without its box: all of them. */
+  cutOut(p: Place, first: Clip | null, full: Box | null, t: Mat, by?: (x: number, y: number) => readonly [number, number]): string {
+    const back = invert(p.state.ctm) ?? ID, chain: Clip[] = [];
+    let out = '';
+    for (let c = first; c; c = c.parent) {
+      if (c.text || (full && !cutsOne(c, full))) continue;
+      if (!chain.some((o) => c!.rect && o.rect && inside(o.own, c!.own))) chain.push(c); // a smaller one does it already
+    }
+    for (const c of chain.reverse()) {
+      const m = mul(mul(c.ctm, t), back), undo = invert(m), own = `${cleanOutline(toLatin1(c.part.data, c.start, c.end))} ${c.rule}`, home = by && invert(c.ctm);
+      if (undo && c.rule) out += `${matText(m)} cm ${home ? bentOutline(own, c.ctm, home, by) : own} n ${matText(undo)} cm `;
+    }
+    return out;
   }
   /** The state of an item, with what the drawings around it add when it is taken out of them. */
   private seenFrom(i: Movable, to: Part): GState {
@@ -397,6 +414,33 @@ function movedOutline(text: string, t: Mat, grown: number): string {
   return out;
 }
 
+/** An outline with every point moved by its own distance, measured on the page. */
+function bentOutline(text: string, ctm: Mat, inv: Mat, by: (x: number, y: number) => readonly [number, number]): string {
+  const places = Math.max(2, Math.min(9, Math.ceil(Math.log10(Math.max(growth(ctm), 1e-3) * 1000)))), args: number[] = [];
+  const at = (x: number, y: number): [number, number] => { const px = tx(ctm, x, y), py = ty(ctm, x, y), [dx, dy] = by(px, py); return dx || dy ? [tx(inv, px + dx, py + dy), ty(inv, px + dx, py + dy)] : [x, y]; };
+  const pt = (p: readonly [number, number]): string => `${num(p[0], places)} ${num(p[1], places)}`;
+  let out = '';
+  for (const w of text.replace(/%[^\r\n]*/g, ' ').split(/[\s\0]+/)) {
+    if (!w) continue;
+    if (!/^[a-zW]/.test(w)) { args.push(Number.parseFloat(w) || 0); continue; }
+    if (w === 're') {
+      const [x, y, a, b] = args.slice(-4), c = [at(x, y), at(x + a, y), at(x + a, y + b), at(x, y + b)], same = (i: number, j: number, k: 0 | 1): boolean => Math.abs(c[i][k] - c[j][k]) < 1e-4;
+      out += same(0, 3, 0) && same(1, 2, 0) && same(0, 1, 1) && same(2, 3, 1) ? `${pt(c[0])} ${num(c[2][0] - c[0][0], places)} ${num(c[2][1] - c[0][1], places)} re ` : `${pt(c[0])} m ${pt(c[1])} l ${pt(c[2])} l ${pt(c[3])} l h `;
+    } else {
+      const n = w === 'c' ? 6 : w === 'v' || w === 'y' ? 4 : w === 'm' || w === 'l' ? 2 : 0, v = args.slice(args.length - n);
+      for (let i = 0; i < n; i += 2) out += `${pt(at(v[i], v[i + 1]))} `;
+      out += `${w} `;
+    }
+    args.length = 0;
+  }
+  return out;
+}
+function boxOfPoints(lines: readonly number[][], by: (x: number, y: number) => readonly [number, number]): Box | null {
+  let b: Box | null = null;
+  for (const l of lines) for (let i = 0; i < l.length; i += 2) { const [dx, dy] = by(l[i], l[i + 1]), x = l[i] + dx, y = l[i + 1] + dy; b = join(b, [x, y, x, y]); }
+  return b;
+}
+
 // Instructions that set something, and what they set. A later one makes an earlier one pointless.
 const SETS: Record<string, string> = { w: 'w', J: 'J', j: 'j', M: 'M', d: 'd', i: 'i', ri: 'ri', Tc: 'Tc', Tw: 'Tw', Tz: 'Tz', TL: 'TL', Tf: 'Tf', Tr: 'Tr', Ts: 'Ts' };
 /** Everything set between two spots of the same level, without what is drawn there. Null when it cannot be repeated. */
@@ -448,16 +492,16 @@ function stateSoFar(r: Resolver, part: Part, from: number, to: number): string |
 const PAINTS = new Set(['S', 's', 'f', 'F', 'f*', 'B', 'B*', 'b', 'b*', 'n']);
 const OUTLINE = new Set(['m', 'l', 'c', 'v', 'y', 'h', 're', 'W', 'W*']);
 /** True when nothing but the outline is written between its start and the painting instruction. */
-function onlyOutline(p: Path): boolean {
-  const t = toLatin1(p.part.data, p.start, Math.min(p.end - p.op.length, p.start + 200_000));
+const onlyOutline = (p: Path): boolean => isOutline(toLatin1(p.part.data, p.start, Math.min(p.end - p.op.length, p.start + 200_000)));
+function isOutline(t: string): boolean {
   for (const w of t.match(/[A-Za-z*'"]+/g) ?? []) if (!OUTLINE.has(w)) return false;
   return true;
 }
 
 /** The instructions that make the outline, without anything else that stands between them. */
-function outlineOf(p: Path): string {
-  const text = toLatin1(p.part.data, p.start, p.end - p.op.length);
-  if (onlyOutline(p)) return text.replace(/\bW\*?\s*$/, '');
+const outlineOf = (p: Path): string => cleanOutline(toLatin1(p.part.data, p.start, p.end - p.op.length));
+function cleanOutline(text: string): string {
+  if (isOutline(text)) return text.replace(/\bW\*?\s*$/, '');
   const args: string[] = [], out: string[] = [];
   for (const w of text.replace(/%[^\r\n]*/g, ' ').match(/[-+.\d]+|[A-Za-z*'"]+|\/[^\s/<>[\]()]+/g) ?? []) {
     if (/^[-+.\d]/.test(w)) { args.push(w); continue; }

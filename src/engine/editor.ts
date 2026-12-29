@@ -59,6 +59,7 @@ export interface ThingView {
   lines: number[][] | null;
   fills: number[][] | null;
   stroke: number | null;
+  /** For text: the colour of the letters, or null when they have several. */
   fill: number | null;
   width: number | null;
 }
@@ -691,6 +692,7 @@ function viewOf(t: Thing, m: Mat): ThingView {
     }
     if (points > 6000) lines = fills = null;
   }
+  if (t.block) { const all = new Set(t.block.cells.filter((c) => c.t.trim()).map((c) => c.style.fill.rgb)); if (all.size === 1) [fill] = all; }
   let label = '';
   if (t.block) for (const c of t.block.cells) { label += c.t === '\n' ? ' ' : c.split ? '' : c.t; if (label.length > 80) break; }
   return { id: t.id, kind: t.kind, corners: flat(upright(t.corners, m)), back: t.back, order: t.order, editable: !!t.block && !t.block.vertical, hidden: !!t.block?.invisible, label, lines, fills, stroke, fill, width };

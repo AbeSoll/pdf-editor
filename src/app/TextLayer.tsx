@@ -7,11 +7,12 @@ import { presses } from './hit.ts';
 import { keys } from './Keys.tsx';
 import { density } from './PageView.tsx';
 import { type, useApp } from './store.ts';
+import { useSteady } from './ui.tsx';
 
 const path = (p: readonly number[], z: number): string => { let s = ''; for (let i = 0; i < p.length; i += 2) s += `${i ? 'L' : 'M'}${p[i] * z} ${p[i + 1] * z}`; return `${s}Z`; };
 
 export function TextLayer({ spot, zoom }: { spot: Spot; zoom: number }) {
-  const ui = useApp((s) => s.text)!, base = useRef<HTMLCanvasElement>(null), over = useRef<HTMLCanvasElement>(null), ready = useRef(false), changed = ui.changed;
+  const ui = useApp((s) => s.text)!, base = useRef<HTMLCanvasElement>(null), over = useRef<HTMLCanvasElement>(null), ready = useRef(false), changed = ui.changed, steady = useSteady();
   const { page } = spot, scale = drawScale(page.width, page.height, zoom * density());
 
   // The page without this text, drawn ahead of time so the first key shows at once.
@@ -47,7 +48,7 @@ export function TextLayer({ spot, zoom }: { spot: Spot; zoom: number }) {
   const drag = useRef<{ kind: 'mark' | 'move' | 'left' | 'right'; x: number; y: number; unit: 'letter' | 'word' | 'paragraph' } | null>(null);
   const place = (e: Press): [number, number] => { const r = (e.currentTarget as SVGElement).ownerSVGElement!.getBoundingClientRect(); return [(e.clientX - r.left) / zoom, (e.clientY - r.top) / zoom]; };
   const down = (kind: 'mark' | 'move' | 'left' | 'right') => (e: Press): void => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || !e.isPrimary) return;
     e.preventDefault(); e.stopPropagation();
     e.currentTarget.setPointerCapture(e.pointerId);
     const [x, y] = place(e), n = presses(e), unit = n >= 3 ? 'paragraph' : n === 2 ? 'word' : 'letter';
@@ -79,16 +80,18 @@ export function TextLayer({ spot, zoom }: { spot: Spot; zoom: number }) {
         {ui.marks.map((m, i) => <path key={i} d={path(m, z)} className="marked" />)}
         <path d={path(frame, 1)} className="hit" style={{ cursor: 'text' }} onPointerDown={down('mark')} {...act} />
         <path d={path(frame, 1)} className="frame" />
-        <path d={path(frame, 1)} className="grab" onPointerDown={down('move')} {...act} />
-        <g transform={`translate(${gx} ${gy}) rotate(${angle})`} className="mover" onPointerDown={down('move')} {...act} role="button" aria-label="Move this text">
-          <rect x={-13} y={-10} width={34} height={20} rx={3} />
-          <path d="M-4 0h16M4 -6v12M-1.500 -3.500L-5 0l3.500 3.500M9.500 -3.500L13 0l-3.500 3.500M1.500 -4L4 -6.500l2.500 2.500M1.500 4L4 6.500l2.500 -2.500" />
-        </g>
-        {[['left', lx, ly], ['right', rx, ry]].map(([side, hx, hy]) => (
-          <g key={side as string} transform={`translate(${hx} ${hy}) rotate(${angle})`} className="side" onPointerDown={down(side as 'left' | 'right')} {...act} role="button" aria-label={`Drag the ${side} edge to change the width`}>
-            <rect className="big" x={-12} y={-18} width={24} height={36} /><rect className="bar" x={-3} y={-10} width={6} height={20} rx={3} />
+        <g ref={steady}>
+          <path d={path(frame, 1)} className="grab" onPointerDown={down('move')} {...act} />
+          <g transform={`translate(${gx} ${gy}) rotate(${angle})`} className="mover" onPointerDown={down('move')} {...act} role="button" aria-label="Move this text">
+            <rect x={-13} y={-10} width={34} height={20} rx={3} />
+            <path d="M-4 0h16M4 -6v12M-1.500 -3.500L-5 0l3.500 3.500M9.500 -3.500L13 0l-3.500 3.500M1.500 -4L4 -6.500l2.500 2.500M1.500 4L4 6.500l2.500 -2.500" />
           </g>
-        ))}
+          {[['left', lx, ly], ['right', rx, ry]].map(([side, hx, hy]) => (
+            <g key={side as string} transform={`translate(${hx} ${hy}) rotate(${angle})`} className="side" onPointerDown={down(side as 'left' | 'right')} {...act} role="button" aria-label={`Drag the ${side} edge to change the width`}>
+              <rect className="big" x={-12} y={-18} width={24} height={36} /><rect className="bar" x={-3} y={-10} width={6} height={20} rx={3} />
+            </g>
+          ))}
+        </g>
         {ui.a === ui.f && <line key={`${ui.f}/${ui.length}`} className="caret" x1={c[0] * z} y1={c[1] * z} x2={c[2] * z} y2={c[3] * z} strokeWidth={wide} />}
       </svg>
     </div>

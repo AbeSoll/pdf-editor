@@ -1,5 +1,5 @@
 // Small building blocks: buttons, colour choice, menus, dialogs.
-import { useEffect, useId, useRef, type ButtonHTMLAttributes, type ReactNode } from 'react';
+import { useEffect, useId, useRef, type ButtonHTMLAttributes, type ReactNode, type RefObject } from 'react';
 import { Check, ChevronDown, X } from 'lucide-react';
 
 export const css = (c: number): string => `#${c.toString(16).padStart(6, '0')}`;
@@ -8,6 +8,17 @@ export const COLORS: [number, string][] = [
   [0x2f8f46, 'Green'], [0x10808a, 'Teal'], [0x1746a2, 'Blue'], [0x5b3aa6, 'Violet'], [0xc43c86, 'Pink'],
 ];
 export const MARKERS: [number, string][] = [[0xffe45c, 'Yellow'], [0xa8ecA0, 'Green'], [0x9fe1f7, 'Blue'], [0xffb8d2, 'Pink'], [0xffcb8a, 'Orange']];
+
+/** For handles on the page: a finger that goes down on one of them moves the thing, and the page stays where it is. */
+export function useSteady(): RefObject<SVGGElement | null> {
+  const ref = useRef<SVGGElement>(null);
+  useEffect(() => {
+    const g = ref.current!, stay = (e: TouchEvent): void => { if (e.cancelable) e.preventDefault(); };
+    g.addEventListener('touchstart', stay, { passive: false });
+    return () => g.removeEventListener('touchstart', stay);
+  }, []);
+  return ref;
+}
 
 interface IconProps extends ButtonHTMLAttributes<HTMLButtonElement> { icon: ReactNode; label: string; on?: boolean; text?: boolean }
 export function Tool({ icon, label, on, text, className = '', ...rest }: IconProps) {
@@ -34,7 +45,7 @@ export function Pop({ button, label, children, className = '' }: { button: React
 
 export function ColorPick({ value, onPick, label, none, list = COLORS }: { value: number | null; onPick: (c: number | null) => void; label: string; none?: string; list?: [number, string][] }) {
   return (
-    <Pop label={label} className="colour" button={<><span className={`dot${value === null ? ' none' : ''}`} style={value === null ? undefined : { background: css(value) }} /><span className="cap">{label}</span><ChevronDown size={14} /></>}>
+    <Pop label={label} className="colour" button={<><span className={`dot${value !== null ? '' : none ? ' none' : ' mixed'}`} style={value === null ? undefined : { background: css(value) }} /><span className="cap">{label}</span><ChevronDown size={14} /></>}>
       {(close) => (
         <div className="colours">
           <div className="dots">

@@ -75,7 +75,7 @@ function ThingOptions() {
       <p className="what">{list.length === 0 ? '' : list.length > 1 ? `${list.length} things` : { text: 'Text', image: 'Picture', shape: 'Drawing' }[list[0].kind]}</p>
       {one?.editable && <Tool text icon={<Pencil size={18} />} label="Change words" onClick={() => { const b = boxOfCorners(one.corners), p = get().picked; if (p) { keys.focus(); void startText(p.page, one.id, b[2], b[3]); } }} />}
       {texts && <>
-        <ColorPick label="Colour" value={null} onPick={(c) => { if (c !== null) styleText({ color: c }); }} />
+        <ColorPick label="Colour" value={same((t) => t.fill)} onPick={(c) => { if (c !== null) styleText({ color: c }); }} />
         <span className="group"><Tool icon={<span className="aa small">A</span>} label="Smaller text" onClick={() => styleText({ scale: 1 / 1.1 })} /><Tool icon={<span className="aa">A</span>} label="Bigger text" onClick={() => styleText({ scale: 1.1 })} /></span>
       </>}
       {shapes && <>
